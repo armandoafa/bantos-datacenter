@@ -94,7 +94,7 @@ const Badge = ({ status }) => {
   );
 };
 
-const Table = ({ cols, rows, render, renderMobile }) => (
+const Table = ({ cols, rows, render, renderMobile, renderDetail, isExpanded, onToggleRow }) => (
   <>
     <div className={`bg-white rounded-[32px] overflow-hidden border border-slate-100 shadow-sm ${renderMobile ? 'hidden md:block' : ''}`}>
       <div className="overflow-x-auto">
@@ -105,7 +105,22 @@ const Table = ({ cols, rows, render, renderMobile }) => (
           <tbody>
             {rows.length === 0
               ? <tr><td colSpan={cols.length} className="px-8 py-16 text-center text-slate-300 font-black uppercase tracking-widest text-[12px]">Sin datos — Ejecuta la Sincronización</td></tr>
-              : rows.map((row, i) => <tr key={i} className="border-b border-slate-50 hover:bg-slate-50 transition-all">{render(row)}</tr>)
+              : rows.map((row, i) => {
+                  const open = renderDetail && isExpanded && isExpanded(row);
+                  return (
+                    <React.Fragment key={i}>
+                      <tr
+                        className={`border-b border-slate-50 hover:bg-slate-50 transition-all ${renderDetail ? 'cursor-pointer' : ''} ${open ? 'bg-slate-50' : ''}`}
+                        onClick={renderDetail && onToggleRow ? (e) => { if (e.target.closest('button, a')) return; onToggleRow(row); } : undefined}
+                      >{render(row)}</tr>
+                      {open && (
+                        <tr className="border-b border-slate-100 bg-slate-50/70">
+                          <td colSpan={cols.length} className="px-8 py-6 whitespace-normal">{renderDetail(row)}</td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })
             }
           </tbody>
         </table>
@@ -2062,6 +2077,17 @@ const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, sessio
     plan: ''
   });
   const [quickFilter, setQuickFilter] = useState('all');
+  const [expandedId, setExpandedId] = useState(null);
+  const rowKey = (c) => c.id || c.upya_id;
+  const fmtMoney = (v) => `$${Number(v || 0).toLocaleString('es-MX', { minimumFractionDigits: 2 })}`;
+  const fmtDate = (v) => v ? new Date(v).toLocaleDateString('es-MX') : '—';
+  const DetailItem = ({ label, value }) => (
+    <div>
+      <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">{label}</p>
+      <p className="text-sm font-bold text-slate-800 mt-0.5 break-all">{value || '—'}</p>
+    </div>
+  );
+
 
   const safeContracts = Array.isArray(contracts) ? contracts : [];
 
@@ -2222,6 +2248,25 @@ const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, sessio
       <Table 
         cols={['Contrato', 'Cliente', 'Producto', 'Plan', 'Creado por', 'Progreso', 'Estado', 'Acciones']} 
         rows={filtered} 
+        isExpanded={c => expandedId === rowKey(c)}
+        onToggleRow={c => setExpandedId(expandedId === rowKey(c) ? null : rowKey(c))}
+        renderDetail={c => (
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-5">
+            <DetailItem label="Contrato" value={c.contract_number || c.upya_id} />
+            <DetailItem label="Cliente" value={c.client_name} />
+            <DetailItem label="No. Cliente" value={c.client_number} />
+            <DetailItem label="Correo" value={c.email} />
+            <DetailItem label="Producto" value={c.product_name} />
+            <DetailItem label="Plan" value={c.deal_name} />
+            <DetailItem label="IMEI" value={c.imei} />
+            <DetailItem label="Estado" value={c.status} />
+            <DetailItem label="Valor total" value={fmtMoney(c.total_value)} />
+            <DetailItem label="Pagado" value={fmtMoney(c.paid_value)} />
+            <DetailItem label="Saldo" value={fmtMoney(Number(c.total_value || 0) - Number(c.paid_value || 0))} />
+            <DetailItem label="Creado por" value={c.creator_name} />
+            <DetailItem label="Última sincronización" value={fmtDate(c.synced_at)} />
+          </div>
+        )}
         render={c => (
           <>
             <td className="px-8 py-5">
