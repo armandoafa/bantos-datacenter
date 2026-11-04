@@ -114,7 +114,7 @@ const Table = ({ cols, rows, render, renderMobile, renderDetail, isExpanded, onT
                         onClick={renderDetail && onToggleRow ? (e) => { if (e.target.closest('button, a')) return; onToggleRow(row); } : undefined}
                       >{render(row)}</tr>
                       {open && (
-                        <tr className="border-b border-slate-100 bg-slate-50/70">
+                        <tr className="border-b border-blue-100 bg-blue-50/40">
                           <td colSpan={cols.length} className="px-8 py-6 whitespace-normal">{renderDetail(row)}</td>
                         </tr>
                       )}
@@ -2069,6 +2069,25 @@ const CONTRACT_STATUSES = {
   REJECTED: ['REJECTED', 'NO APROBADO', 'CANCELLED']
 };
 
+const NextPayBadge = ({ c }) => {
+  const st = c.next_payment_status;
+  if (st === 'paid') return <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-500 text-[11px] font-black uppercase tracking-widest">Liquidado</span>;
+  if (!c.next_payment_date) return <span className="text-slate-300 font-bold">—</span>;
+  const date = new Date(c.next_payment_date + 'T00:00:00').toLocaleDateString('es-MX', { day: '2-digit', month: 'short', year: 'numeric' });
+  const styles = {
+    ok: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    due_soon: 'bg-amber-50 text-amber-700 border-amber-200',
+    overdue: 'bg-red-50 text-red-700 border-red-200',
+  };
+  const note = st === 'overdue' ? `Vencido ${c.days_overdue} d` : st === 'due_soon' ? 'Por vencer' : 'Al día';
+  return (
+    <div className="space-y-1">
+      <p className="text-[12px] font-black text-slate-800">{date}</p>
+      <span className={`inline-block px-2 py-0.5 rounded-md border text-[10px] font-black uppercase tracking-widest ${styles[st] || styles.ok}`}>{note}</span>
+    </div>
+  );
+};
+
 const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, session }) => {
   const [filters, setFilters] = useState({
     search: '',
@@ -2084,7 +2103,7 @@ const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, sessio
   const DetailItem = ({ label, value }) => (
     <div>
       <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">{label}</p>
-      <p className="text-sm font-bold text-slate-800 mt-0.5 break-all">{value || '—'}</p>
+      <p className="text-sm font-bold text-blue-600 mt-0.5 break-all">{value || '—'}</p>
     </div>
   );
 
@@ -2246,7 +2265,7 @@ const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, sessio
       </div>
 
       <Table 
-        cols={['Contrato', 'Cliente', 'Producto', 'Plan', 'Creado por', 'Progreso', 'Estado', 'Acciones']} 
+        cols={['Contrato', 'Cliente', 'Producto', 'Plan', 'Creado por', 'Progreso', 'Próximo pago', 'Estado', 'Acciones']} 
         rows={filtered} 
         isExpanded={c => expandedId === rowKey(c)}
         onToggleRow={c => setExpandedId(expandedId === rowKey(c) ? null : rowKey(c))}
@@ -2255,9 +2274,14 @@ const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, sessio
             <DetailItem label="Contrato" value={c.contract_number || c.upya_id} />
             <DetailItem label="Cliente" value={c.client_name} />
             <DetailItem label="No. Cliente" value={c.client_number} />
+            <DetailItem label="Tipo de identificación" value={c.id_type} />
+            <DetailItem label="Número de documento" value={c.document_number || c.client_external_id} />
             <DetailItem label="Correo" value={c.email} />
             <DetailItem label="Producto" value={c.product_name} />
             <DetailItem label="Plan" value={c.deal_name} />
+            <DetailItem label="Fecha de registro" value={c.registration_date ? fmtDate(c.registration_date + 'T00:00:00') : ''} />
+            <DetailItem label="Próximo pago" value={c.next_payment_date ? fmtDate(c.next_payment_date + 'T00:00:00') : (c.next_payment_status === 'paid' ? 'Liquidado' : '')} />
+            <DetailItem label="Frecuencia / Cuota" value={c.repayment_frequency ? `${c.repayment_frequency} días · ${fmtMoney(c.repayment_amount)}` : ''} />
             <DetailItem label="IMEI" value={c.imei} />
             <DetailItem label="Estado" value={c.status} />
             <DetailItem label="Valor total" value={fmtMoney(c.total_value)} />
@@ -2296,6 +2320,9 @@ const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, sessio
                   <div className="h-full bg-blue-600 rounded-full transition-all duration-700" style={{ width: `${(Number(c.paid_value || 0) / Number(c.total_value || 1)) * 100}%` }} />
                 </div>
               </div>
+            </td>
+            <td className="px-8 py-5">
+              <NextPayBadge c={c} />
             </td>
             <td className="px-8 py-5">
               <Badge status={c.status} />
@@ -2401,7 +2428,7 @@ const ContractModal = ({ isOpen, onClose, onSave, contract, clients = [], produc
         const found = clients.find(c => c.client_number === contract.client_number);
         if (found) client_id = found.upya_id;
       }
-      setFormData({ ...contract, client_id: client_id || '' });
+      setFormData({ ...contract, client_id: client_id || '', document_number: contract.document_number || contract.client_external_id || '' });
     }
     else {
       setFormData({ status: 'Pending', product_name: '', total_value: 0, paid_value: 0, client_id: '', deal_name: '' });
@@ -2563,6 +2590,10 @@ const ContractModal = ({ isOpen, onClose, onSave, contract, clients = [], produc
                       </select>
                     </div>
                     <div className="space-y-1.5">
+                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Número de Documento</label>
+                      <input type="text" placeholder="Ej. 0000111122223" className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.document_number || ''} onChange={e => setFormData({...formData, document_number: e.target.value})} />
+                    </div>
+                    <div className="space-y-1.5">
                       <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Estado del Contrato</label>
                       <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.status || ''} onChange={e => setFormData({...formData, status: e.target.value})}>
                         {[
@@ -2616,6 +2647,29 @@ const ContractModal = ({ isOpen, onClose, onSave, contract, clients = [], produc
                     <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Monto Pagado a la Fecha</label>
                     <input type="number" className="w-full bg-white border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.paid_value || 0} onChange={e => setFormData({...formData, paid_value: e.target.value})} />
                   </div>
+                </div>
+
+                <div className="bg-blue-50/40 p-8 rounded-[40px] border border-blue-100 space-y-5">
+                  <h3 className="text-[12px] font-black text-blue-600 uppercase tracking-[0.2em] flex items-center gap-2"><Calendar size={14} /> Calendario de pagos</h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-5">
+                    <div className="space-y-1.5">
+                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Fecha de registro</label>
+                      <input type="date" className="w-full bg-white border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={(formData.registration_date || '').slice(0, 10)} onChange={e => setFormData({...formData, registration_date: e.target.value})} />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Enganche</label>
+                      <input type="number" min="0" className="w-full bg-white border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.upfront_payment ?? ''} onChange={e => setFormData({...formData, upfront_payment: e.target.value})} />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Frecuencia de pago (días)</label>
+                      <input type="number" min="1" className="w-full bg-white border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.repayment_frequency ?? ''} onChange={e => setFormData({...formData, repayment_frequency: e.target.value})} />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Cuota por periodo</label>
+                      <input type="number" min="0" className="w-full bg-white border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.repayment_amount ?? ''} onChange={e => setFormData({...formData, repayment_amount: e.target.value})} />
+                    </div>
+                  </div>
+                  <p className="text-[11px] font-bold text-slate-400 ml-1">Al cambiar el plan, la frecuencia, el enganche y la cuota se toman del nuevo plan. Con estos datos se calcula la fecha de próximo pago (calendario fijo desde la fecha de registro).</p>
                 </div>
 
                 <div className="space-y-6">
@@ -7459,6 +7513,7 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                           client_name: `${firstName} ${lastName}`.trim(),
                           email: '', 
                           client_number: formData.idNumber || Date.now().toString(),
+                          document_number: formData.idNumber || '',
                           phone: formData.phoneMain,
                           phone_2: formData.phoneEmergency,
                           product_id: selectedProductId,
@@ -7699,6 +7754,7 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                           client_name: `${firstName} ${lastName}`.trim(),
                           email: '', 
                           client_number: formData.idNumber || Date.now().toString(),
+                          document_number: formData.idNumber || '',
                           phone: formData.phoneMain,
                           phone_2: formData.phoneEmergency,
                           product_id: selectedProductId,

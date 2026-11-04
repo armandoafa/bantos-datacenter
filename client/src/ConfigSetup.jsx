@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
-import { Settings, Save, Mail, Server, Lock, User, Monitor, Image as ImageIcon } from 'lucide-react';
+import { Settings, Save, Mail, Server, Lock, User, Monitor, Image as ImageIcon, ShieldCheck } from 'lucide-react';
 import { motion } from 'framer-motion';
 
 const API = import.meta.env.VITE_API_URL || (window.location.hostname === 'localhost' ? 'http://localhost:4000/api' : '/datacenter-api');
@@ -21,12 +21,14 @@ export default function ConfigSetup({ session }) {
     upfront_type: 'Monto',
     interest_type: 'Porciento'
   });
+  const [tkey, setTkey] = useState({ allowed: false, configured: false, last4: null, updatedAt: null, updatedBy: null, source: null, input: '', busy: false, msg: '', ok: false });
   const [loading, setLoading] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
 
   useEffect(() => {
     if (session?.tenantId) {
       fetchSettings();
+      fetchTrustonicKey();
     }
   }, [session?.tenantId]);
 
@@ -52,6 +54,52 @@ export default function ConfigSetup({ session }) {
       }
     } catch (e) {
       console.error(e);
+    }
+  };
+
+  // El interceptor global solo agrega X-Actor-Username en peticiones no-GET; aquí se envía siempre
+  const actorHdr = () => ({ headers: { 'X-Actor-Username': session?.username || '' } });
+
+  // La API solo responde a admin del tenant o usuario global (403 => se oculta la tarjeta)
+  const fetchTrustonicKey = async () => {
+    try {
+      const res = await axios.get(`${API}/backoffice/settings/trustonic?tenantId=${session.tenantId}`, actorHdr());
+      setTkey(t => ({ ...t, allowed: true, configured: !!res.data.configured, last4: res.data.last4, updatedAt: res.data.updatedAt, updatedBy: res.data.updatedBy, source: res.data.source }));
+    } catch (e) {
+      setTkey(t => ({ ...t, allowed: false }));
+    }
+  };
+
+  const handleSaveTrustonicKey = async () => {
+    setTkey(t => ({ ...t, busy: true, msg: '' }));
+    try {
+      await axios.put(`${API}/backoffice/settings/trustonic`, { tenantId: session.tenantId, apiKey: tkey.input.trim() }, actorHdr());
+      await fetchTrustonicKey();
+      setTkey(t => ({ ...t, input: '', busy: false, ok: true, msg: 'API Key validada y guardada correctamente.' }));
+    } catch (e) {
+      setTkey(t => ({ ...t, busy: false, ok: false, msg: e.response?.data?.error || e.message }));
+    }
+  };
+
+  const handleTestTrustonicKey = async () => {
+    setTkey(t => ({ ...t, busy: true, msg: '' }));
+    try {
+      await axios.post(`${API}/backoffice/settings/trustonic/test`, { tenantId: session.tenantId }, actorHdr());
+      setTkey(t => ({ ...t, busy: false, ok: true, msg: 'Conexión con Trustonic exitosa.' }));
+    } catch (e) {
+      setTkey(t => ({ ...t, busy: false, ok: false, msg: e.response?.data?.error || e.message }));
+    }
+  };
+
+  const handleDeleteTrustonicKey = async () => {
+    if (!window.confirm('¿Eliminar la API Key de Trustonic de este tenant? Las acciones sobre dispositivos dejarán de funcionar hasta registrar otra.')) return;
+    setTkey(t => ({ ...t, busy: true, msg: '' }));
+    try {
+      await axios.delete(`${API}/backoffice/settings/trustonic?tenantId=${session.tenantId}`, actorHdr());
+      await fetchTrustonicKey();
+      setTkey(t => ({ ...t, busy: false, ok: true, msg: 'API Key eliminada.' }));
+    } catch (e) {
+      setTkey(t => ({ ...t, busy: false, ok: false, msg: e.response?.data?.error || e.message }));
     }
   };
 
@@ -199,6 +247,65 @@ export default function ConfigSetup({ session }) {
           </button>
         </div>
       </div>
+
+      {/* Integración Trustonic (solo admin del tenant o usuario global) */}
+      {tkey.allowed && (
+      <div className="bg-white rounded-[24px] border-2 border-slate-100 shadow-sm overflow-hidden mb-6" id="trustonic-integration-card">
+        <div className="p-6 border-b border-slate-100 bg-slate-50/50 flex items-center gap-3">
+          <ShieldCheck className="text-slate-400" size={20} />
+          <h3 className="font-bold text-slate-800">Integración Trustonic</h3>
+          <span className={`ml-auto text-[10px] font-black uppercase tracking-widest px-3 py-1 rounded-full ${tkey.configured ? 'bg-emerald-50 text-emerald-600 border border-emerald-100' : 'bg-amber-50 text-amber-600 border border-amber-100'}`}>
+            {tkey.configured ? 'Configurada' : 'Sin configurar'}
+          </span>
+        </div>
+        <div className="p-6 md:p-8 space-y-5">
+          <p className="text-sm text-slate-500">
+            API Key de Trustonic de <b>este tenant</b>. Se usa para desbloquear, recargar y administrar los dispositivos. Se guarda cifrada y nunca se vuelve a mostrar.
+          </p>
+          {tkey.configured && (
+            <div className="text-xs text-slate-500 bg-slate-50 border border-slate-100 rounded-xl px-4 py-3">
+              Key actual: <span className="font-mono font-bold text-slate-700">••••••••{tkey.last4 || ''}</span>
+              {tkey.updatedAt && <> · actualizada {new Date(tkey.updatedAt).toLocaleString('es-MX')}{tkey.updatedBy ? ` por ${tkey.updatedBy}` : ''}</>}
+              {tkey.source === 'env' && <> · (definida en el servidor)</>}
+            </div>
+          )}
+          <div className="space-y-1.5">
+            <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{tkey.configured ? 'Reemplazar API Key' : 'API Key'}</label>
+            <div className="relative">
+              <Lock className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
+              <input
+                id="trustonic-api-key-input"
+                type="password"
+                autoComplete="new-password"
+                placeholder="Pega aquí la API Key de Trustonic"
+                className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 pl-12 pr-5 font-mono text-slate-700 focus:border-blue-500 outline-none transition-all"
+                value={tkey.input}
+                onChange={e => setTkey({ ...tkey, input: e.target.value })}
+              />
+            </div>
+          </div>
+          {tkey.msg && <p className={`text-sm font-bold ${tkey.ok ? 'text-emerald-600' : 'text-red-500'}`}>{tkey.msg}</p>}
+        </div>
+        <div className="p-6 md:p-8 bg-slate-50 border-t border-slate-100 flex flex-wrap justify-end gap-3">
+          {tkey.configured && tkey.source === 'database' && (
+            <button type="button" onClick={handleDeleteTrustonicKey} disabled={tkey.busy}
+              className="px-5 py-3 rounded-2xl font-black text-xs uppercase tracking-widest text-red-600 bg-red-50 hover:bg-red-100 transition-all disabled:opacity-50">
+              Eliminar
+            </button>
+          )}
+          {tkey.configured && (
+            <button type="button" onClick={handleTestTrustonicKey} disabled={tkey.busy}
+              className="px-5 py-3 rounded-2xl font-black text-xs uppercase tracking-widest text-slate-700 bg-white border-2 border-slate-200 hover:border-blue-400 transition-all disabled:opacity-50">
+              Probar conexión
+            </button>
+          )}
+          <button type="button" onClick={handleSaveTrustonicKey} disabled={tkey.busy || !tkey.input.trim()}
+            className="bg-blue-600 hover:bg-blue-700 text-white px-8 py-3.5 rounded-2xl font-black text-sm uppercase tracking-widest shadow-xl shadow-blue-600/30 transition-all active:scale-95 flex items-center gap-2 disabled:opacity-50">
+            <Save size={18} /> {tkey.busy ? 'Validando...' : 'Validar y guardar'}
+          </button>
+        </div>
+      </div>
+      )}
 
       {/* Configuración de Venta */}
       <div className="bg-white rounded-[24px] border-2 border-slate-100 shadow-sm overflow-hidden mb-6">

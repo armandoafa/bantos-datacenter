@@ -11,21 +11,7 @@ export default class QueryEndpoints {
   async getDeviceInfo(imeis) {
     const deviceList = Array.isArray(imeis) ? imeis.map(imei => ({ deviceUid: imei })) : [{ deviceUid: imeis }];
     
-    // Sobrescribimos el baseURL localmente para usar v2
-    const originalBase = this.client.client.defaults.baseURL;
-    this.client.client.defaults.baseURL = originalBase.replace('/api/v1', '/api/v2');
-    
-    try {
-      const response = await this.client.request({
-        method: 'POST',
-        url: '/query/devices',
-        data: { deviceList }
-      });
-      return response;
-    } finally {
-      // Restauramos la URL base a v1
-      this.client.client.defaults.baseURL = originalBase;
-    }
+    return this.client.request({ method: 'POST', url: '/query/devices', data: { deviceList } });
   }
 
   /**

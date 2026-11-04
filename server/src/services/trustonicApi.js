@@ -1,5 +1,6 @@
 import { TrustonicClient } from '../../modules/trustonic-api-client/index.js';
 import { scrapeTrustonic } from './trustonic.js';
+import { getTenantTrustonicClient } from './trustonicKeys.js';
 
 import 'dotenv/config';
 
@@ -50,14 +51,55 @@ function parseTrustonicDate(dateStr) {
     }
 }
 
+const STATE_ES = { 'active': 'Activo', 'locked': 'Bloqueado', 'ready for use': 'Listo para su uso', 'released': 'Liberado', 'idle': 'Inactivo', 'protected': 'Protegido', 'enrolled': 'Inscrito', 'delivered': 'Entregado' };
+
+// Sincroniza trustonic_devices con Trustonic (POST /query/devices, lotes de 100 por el límite de 100 llamadas/min).
+// Devuelve null si no hay dispositivos que consultar.
+async function syncDevicesFromApi(pool, tenantId) {
+    const [rows] = await pool.query(
+        'SELECT imei1, tenant_id FROM trustonic_devices WHERE (? IS NULL OR tenant_id = ?) AND imei1 IS NOT NULL',
+        [tenantId || null, tenantId || null]
+    );
+    if (!rows.length) return null;
+    let updated = 0, failed = 0;
+    for (let i = 0; i < rows.length; i += 100) {
+        const batch = rows.slice(i, i + 100);
+        const res = await client.query.getDeviceInfo(batch.map(r => r.imei1));
+        for (const d of (res?.deviceResponseList || [])) {
+            if (d.resultCode && d.resultCode !== 'REQUEST_SUCCESS') { failed++; continue; }
+            const status = STATE_ES[String(d.transitionState || d.stateInfo || '').toLowerCase()] || d.stateInfo || null;
+            const service = /pre/i.test(String(d.serviceDetails || '')) ? 'Prepago' : (/post|pos/i.test(String(d.serviceDetails || '')) ? 'Pospago' : null);
+            const exp = d.expirationTime ? new Date(parseInt(d.expirationTime, 10) * 1000).toISOString().slice(0, 19).replace('T', ' ') : null;
+            const lastConn = d.lastCheckIn ? new Date(d.lastCheckIn).toISOString().slice(0, 19).replace('T', ' ') : null;
+            const lastChg = d.lastChanged ? new Date(d.lastChanged).toISOString().slice(0, 19).replace('T', ' ') : null;
+            await pool.query(
+                `UPDATE trustonic_devices SET status = COALESCE(?, status), service = COALESCE(?, service),
+                   expiration_date = ?, last_connection = COALESCE(?, last_connection), last_change = COALESCE(?, last_change)
+                 WHERE imei1 = ?`,
+                [status, service, exp, lastConn, lastChg, d.deviceUid]
+            );
+            updated++;
+        }
+        if (i + 100 < rows.length) await new Promise(r => setTimeout(r, 1000));
+    }
+    return { success: true, count: updated, failed, source: 'API v2' };
+}
+
 // Función para sincronizar los movimientos en la base de datos
 export async function syncMovements(pool, tenantId) {
     let devices = [];
     let source = 'API';
 
+    // 1) API v2 (query/devices) sobre los IMEIs conocidos: estado, servicio, expiración y última conexión reales
     try {
-        const res = await client.request({ method: 'GET', url: '/smartphones' });
-        devices = res.items || res || [];
+        const apiRes = await syncDevicesFromApi(pool, tenantId);
+        if (apiRes) return apiRes;
+    } catch (error) {
+        console.warn('>>> [Trustonic API] Error en sincronización por API v2, usando fallback de Scraping:', error.message);
+    }
+
+    try {
+        throw new Error('API v2 sin resultados');
     } catch (error) {
         console.warn('>>> [Trustonic API] Error en API, usando fallback de Scraping:', error.message);
         try {
@@ -189,10 +231,12 @@ export const processTrustonicWebhook = async (payload) => {
     const model = info.deviceModel || null;
     const state = info.stateInfo || eventType;
     
-    let expiration = null;
+    let expiration = null; // expirationTime = UNIX en segundos (PDF 5.4)
+    let expirationFull = null;
     if (info.expirationTime) {
-        const d = new Date(parseInt(info.expirationTime));
+        const d = new Date(parseInt(info.expirationTime) * 1000);
         expiration = d.toISOString().split('T')[0];
+        expirationFull = d.toISOString().slice(0, 19).replace('T', ' ');
     }
 
     await poolDb.query(
@@ -215,11 +259,11 @@ export const processTrustonicWebhook = async (payload) => {
     }
 
     await poolDb.query(
-        `INSERT INTO trustonic_devices (imei1, tenant_id, service, status, brand, model, last_change) 
-         VALUES (?, ?, ?, ?, ?, ?, NOW()) 
+        `INSERT INTO trustonic_devices (imei1, tenant_id, service, status, brand, model, last_change, expiration_date) 
+         VALUES (?, ?, ?, ?, ?, ?, NOW(), ?) 
          ON DUPLICATE KEY UPDATE 
-         status=VALUES(status), last_change=VALUES(last_change)`,
-        [deviceUid, deviceTenant, service, state, brand, model]
+         status=VALUES(status), last_change=VALUES(last_change), expiration_date=COALESCE(VALUES(expiration_date), expiration_date)`,
+        [deviceUid, deviceTenant, service, state, brand, model, expirationFull]
     );
     
     console.log(`[Trustonic API] Dispositivo ${deviceUid} actualizado correctamente vía Webhook en inventario general y de tenant.`);
@@ -230,7 +274,7 @@ export const processTrustonicWebhook = async (payload) => {
 export async function getDeviceServiceType(pool, tenantId, imei) {
     if (!imei) return null;
     const [rows] = await pool.query(
-        'SELECT service, status FROM trustonic_devices WHERE (imei1 = ? OR imei2 = ?) AND (tenant_id = ? OR ? IS NULL) LIMIT 1',
+        'SELECT service, status, expiration_date FROM trustonic_devices WHERE (imei1 = ? OR imei2 = ?) AND (tenant_id = ? OR ? IS NULL) LIMIT 1',
         [imei, imei, tenantId, tenantId]
     );
     if (rows.length > 0) {
@@ -239,60 +283,84 @@ export async function getDeviceServiceType(pool, tenantId, imei) {
     return null;
 }
 
+// Verifica la respuesta de una operación (PDF API v2): cada elemento de la lista *ResponseList trae resultCode.
+// Éxito = REQUEST_SUCCESS. Si falla cualquier dispositivo se lanza un error con el resultMessage real.
+function assertApiOk(resp, imei) {
+    if (!resp || typeof resp !== 'object') return resp;
+    const lists = Object.entries(resp).filter(([k, v]) => /ResponseList$|^deviceList$/.test(k) && Array.isArray(v));
+    for (const [, list] of lists) {
+        for (const item of list) {
+            const entries = Array.isArray(item?.serviceList) && !item.resultCode ? item.serviceList : [item];
+            for (const e of entries) {
+                if (e?.resultCode && e.resultCode !== 'REQUEST_SUCCESS') {
+                    throw new Error(`Trustonic rechazó la operación para ${item?.deviceUid || imei}: ${e.resultCode} - ${e.resultMessage || ''}`);
+                }
+            }
+        }
+    }
+    return resp;
+}
+
+// Operaciones de escritura: usan SIEMPRE la API key propia del tenant (Sistema > Integración Trustonic).
+// La key del contenedor bantos-msp solo sirve para lecturas/administración global. Sin key => error claro.
+async function clientForTenant(pool, tenantId) {
+    const c = await getTenantTrustonicClient(pool, tenantId);
+    if (!c) {
+        throw new Error(`El tenant "${tenantId}" no tiene API key de Trustonic configurada. Regístrala en Sistema > Integración Trustonic`);
+    }
+    return c;
+}
+
+const toUnix = (d) => Math.floor(d.getTime() / 1000);
+
+// Estado real en Trustonic (query/devices). Devuelve null si la API no responde.
+async function getRemoteInfo(imei) {
+    try {
+        const r = await validateDevice(imei);
+        return r.success ? r.device : null;
+    } catch { return null; }
+}
+
+const isPrepaidInfo = (remote, localService) => {
+    if (/pre/i.test(String(localService || ''))) return true;
+    if (/pos/i.test(String(localService || ''))) return false;
+    return /prepaid/i.test(JSON.stringify(remote?.serviceDetails || ''));
+};
+
 export async function activateDevice(pool, tenantId, imei, fallbackService = 'Pospago') {
     console.log(`[Trustonic API] Solicitud de activación para IMEI: ${imei} (Tenant: ${tenantId})`);
-    
-    // 1. Validar existencia y consultar tipo de servicio en la lista de Dispositivos de Trustonic
     const deviceInfo = await getDeviceServiceType(pool, tenantId, imei);
-    
-    if (!deviceInfo) {
-        console.warn(`[Trustonic API] Advertencia: IMEI ${imei} no encontrado en trustonic_devices. Usando servicio fallback '${fallbackService}'.`);
-    }
-
     const serviceType = deviceInfo?.service || fallbackService;
-    console.log(`[Trustonic API] Tipo de servicio determinado para IMEI ${imei}: '${serviceType}'`);
+    const prepaid = /pre/i.test(serviceType);
 
-    // 2. Intentar llamada vía API de Trustonic
     let apiSuccess = false;
     let apiMessage = '';
-
     try {
-        const response = await client.request({
-            method: 'POST',
-            url: `/smartphones/${imei}/activate`,
-            data: { service: serviceType },
-            headers: { tenantId: tenantId || 'bantos-msp' }
+        // POST /service/activate (PDF 3.1)
+        const response = await clientForTenant(pool, tenantId).service.activate([imei], {
+            serviceName: 'deviceFinancing',
+            paymentMethod: prepaid ? 'prepaid' : 'postpaid',
+            ...(prepaid ? { reloadDays: 15 } : {})
         });
+        assertApiOk(response, imei);
         apiSuccess = true;
-        apiMessage = response?.message || 'Activación exitosa vía API Trustonic';
+        apiMessage = 'Activación exitosa vía API Trustonic';
     } catch (error) {
-        console.error(`[Trustonic API] Error al activar ${imei} por API (${error.message}). Intentando actualización de estado local.`);
+        console.error(`[Trustonic API] Error al activar ${imei}: ${error.message}`);
         apiMessage = error.message;
     }
 
-    // 3. Actualizar estado local en la tabla trustonic_devices
+    if (apiSuccess) {
+        await pool.query(
+            `UPDATE trustonic_devices SET status = 'Listo para su uso', service = ?, last_change = NOW() WHERE imei1 = ? OR imei2 = ?`,
+            [serviceType, imei, imei]
+        );
+    }
     await pool.query(
-        `UPDATE trustonic_devices 
-         SET status = 'Listo para su uso', service = ?, last_change = NOW() 
-         WHERE imei1 = ? OR imei2 = ?`,
-        [serviceType, imei, imei]
+        `INSERT INTO trustonic_logs (imei1, tenant_id, operation_date, operation_type, status, comment) VALUES (?, ?, NOW(), 'Activación', ?, ?)`,
+        [imei, tenantId || 'c-romel', apiSuccess ? 'Listo para su uso' : 'Error', `Servicio ${serviceType}. ${apiMessage}`]
     );
-
-    // 4. Registrar en historial de operaciones
-    await pool.query(
-        `INSERT INTO trustonic_logs (imei1, tenant_id, operation_date, operation_type, status, comment) 
-         VALUES (?, ?, NOW(), 'Activación', 'Listo para su uso', ?)`,
-        [imei, tenantId || 'c-romel', `Activado con servicio ${serviceType}. API response: ${apiMessage}`]
-    );
-
-    return {
-        success: true,
-        imei,
-        service: serviceType,
-        status: 'Listo para su uso',
-        apiSuccess,
-        message: apiMessage
-    };
+    return { success: apiSuccess, imei, service: serviceType, status: apiSuccess ? 'Listo para su uso' : (deviceInfo?.status || null), apiSuccess, message: apiMessage };
 }
 
 // Convierte la frecuencia de pago del contrato (número o texto) a días de recarga. Default: 15 (quincenal).
@@ -308,35 +376,71 @@ export function frequencyToDays(freq) {
     return 15;
 }
 
-// Extiende la fecha de expiración del dispositivo (Reload) tras un pago aceptado.
-// A diferencia de activateDevice, un fallo en Trustonic se registra como Error y se propaga.
-export async function reloadDevice(pool, tenantId, imei, reloadDays = 15) {
-    console.log(`[Trustonic API] Solicitud de recarga para IMEI: ${imei} (+${reloadDays} días, Tenant: ${tenantId})`);
+const DAY_MS = 86400000;
+const fmtSql = (d) => d.toISOString().slice(0, 19).replace('T', ' ');
+
+// Aplica un pago aceptado al dispositivo en Trustonic (API v2):
+//  - Bloqueado: POST /device/unlock (en prepago con nextDue = próximo pago).
+//  - Activo prepago: POST /device/reload con nextDue (UNIX) = próximo pago.
+//  - Postpago activo: Trustonic no maneja vencimiento; solo se registra localmente la fecha.
+// `targetDate` (YYYY-MM-DD) = próximo pago del contrato; si no existe o ya pasó, se usan `reloadDays` desde hoy.
+export async function reloadDevice(pool, tenantId, imei, reloadDays = 15, { targetDate = null } = {}) {
+    console.log(`[Trustonic API] Recarga IMEI ${imei} (Tenant ${tenantId}, objetivo: ${targetDate || 'n/d'}, días: ${reloadDays})`);
     const logTenant = tenantId || 'c-romel';
+    const steps = [];
     try {
-        const response = await client.service.update([imei], reloadDays);
+        const local = await getDeviceServiceType(pool, tenantId, imei);
+        const remote = await getRemoteInfo(imei);
+        const tc = await clientForTenant(pool, tenantId);
+        const service = String(local?.service || '');
+        const prepaid = isPrepaidInfo(remote, service);
+        const remoteState = String(remote?.transitionState || remote?.stateInfo || '');
+        const wasLocked = /lock|bloq/i.test(remoteState) || (!remote && /bloq|lock/i.test(String(local?.status || '')));
+        const now = new Date();
+
+        let targetExp = null;
+        if (targetDate) {
+            const t = new Date(`${targetDate}T23:59:59Z`);
+            if (!isNaN(t.getTime()) && t.getTime() > now.getTime()) targetExp = t;
+        }
+        if (!targetExp) targetExp = new Date(now.getTime() + reloadDays * DAY_MS);
+        const nextDue = toUnix(targetExp);
+
+        // Trustonic rechaza un nextDue menor o igual a la expiración vigente (DEVICE_NEXT_DUE_MUST_BE_GREATER_THAN_EXPIRY):
+        // si el dispositivo ya está vigente más allá de la fecha objetivo no hay nada que extender; solo se sincroniza la fecha.
+        const remoteExp = remote?.expirationTime ? new Date(parseInt(remote.expirationTime, 10) * 1000) : null;
+        const alreadyCovered = !wasLocked && prepaid && remoteExp && remoteExp.getTime() >= targetExp.getTime();
+        let effectiveExp = targetExp;
+
+        let apiResponse;
+        if (alreadyCovered) {
+            effectiveExp = remoteExp;
+            steps.push(`prepago: ya vigente hasta ${fmtSql(remoteExp)} (>= próximo pago ${fmtSql(targetExp)}); sin cambios en Trustonic`);
+        } else if (wasLocked) {
+            apiResponse = assertApiOk(await tc.device.unlock([imei], prepaid ? { nextDue } : {}), imei);
+            steps.push(`desbloqueado${prepaid ? ` (nextDue ${fmtSql(targetExp)})` : ''}`);
+        } else if (prepaid) {
+            apiResponse = assertApiOk(await tc.device.reload([imei], { nextDue }), imei);
+            steps.push(`prepago: reload nextDue ${fmtSql(targetExp)}`);
+        } else {
+            steps.push('postpago activo: sin acción remota (solo fecha local)');
+        }
 
         await pool.query(
-            `UPDATE trustonic_devices
-             SET status = 'Listo para su uso',
-                 expiration_date = DATE_ADD(GREATEST(COALESCE(expiration_date, NOW()), NOW()), INTERVAL ? DAY),
-                 last_change = NOW()
-             WHERE imei1 = ? OR imei2 = ?`,
-            [reloadDays, imei, imei]
+            `UPDATE trustonic_devices SET status = 'Activo', expiration_date = ?, last_change = NOW() WHERE imei1 = ? OR imei2 = ?`,
+            [fmtSql(effectiveExp), imei, imei]
         );
         await pool.query(
-            `INSERT INTO trustonic_logs (imei1, tenant_id, operation_date, operation_type, status, comment)
-             VALUES (?, ?, NOW(), 'Recarga', 'Exitosa', ?)`,
-            [imei, logTenant, `Recarga de ${reloadDays} días aplicada. API response: ${JSON.stringify(response)}`]
+            `INSERT INTO trustonic_logs (imei1, tenant_id, operation_date, operation_type, status, comment) VALUES (?, ?, NOW(), 'Recarga', 'Exitosa', ?)`,
+            [imei, logTenant, `${steps.join(' | ')}. Expira: ${fmtSql(effectiveExp)}. API: ${JSON.stringify(apiResponse || null)}`]
         );
-        return { success: true, imei, reloadDays, response };
+        return { success: true, imei, service, prepaid, wasLocked, expiration_date: fmtSql(effectiveExp), steps, response: apiResponse };
     } catch (error) {
         console.error(`[Trustonic API] Error en recarga de ${imei}:`, error.message);
         try {
             await pool.query(
-                `INSERT INTO trustonic_logs (imei1, tenant_id, operation_date, operation_type, status, comment)
-                 VALUES (?, ?, NOW(), 'Recarga', 'Error', ?)`,
-                [imei, logTenant, `Fallo recarga de ${reloadDays} días: ${error.message}`]
+                `INSERT INTO trustonic_logs (imei1, tenant_id, operation_date, operation_type, status, comment) VALUES (?, ?, NOW(), 'Recarga', 'Error', ?)`,
+                [imei, logTenant, `Fallo recarga (${steps.join(' | ') || 'sin pasos'}): ${error.message}`]
             );
         } catch (logErr) { console.error('Error guardando log de recarga:', logErr.message); }
         throw error;
@@ -344,99 +448,70 @@ export async function reloadDevice(pool, tenantId, imei, reloadDays = 15) {
 }
 
 export async function lockDevice(pool, tenantId, imei, message = 'Dispositivo bloqueado por falta de pago') {
-    console.log(`[Trustonic API] Solicitud de bloqueo para IMEI: ${imei}`);
-    try {
-        await client.request({
-            method: 'POST',
-            url: `/smartphones/${imei}/lock`,
-            data: { message },
-            headers: { tenantId: tenantId || 'bantos-msp' }
-        });
-    } catch (err) {
-        console.error(`[Trustonic API] Error en API al bloquear IMEI ${imei}:`, err.message);
-    }
-
+    console.log(`[Trustonic API] Bloqueo IMEI: ${imei}`);
+    // POST /device/lock (PDF 4.2). Si falla se propaga: no se marca como bloqueado localmente algo que no ocurrió.
+    assertApiOk(await clientForTenant(pool, tenantId).device.lock([imei], message, 'Pago pendiente'), imei);
+    await pool.query(`UPDATE trustonic_devices SET status = 'Bloqueado', last_change = NOW() WHERE imei1 = ? OR imei2 = ?`, [imei, imei]);
     await pool.query(
-        `UPDATE trustonic_devices SET status = 'Bloqueado', last_change = NOW() WHERE imei1 = ? OR imei2 = ?`,
-        [imei, imei]
-    );
-
-    await pool.query(
-        `INSERT INTO trustonic_logs (imei1, tenant_id, operation_date, operation_type, status, comment) 
-         VALUES (?, ?, NOW(), 'Bloqueo', 'Bloqueado', ?)`,
+        `INSERT INTO trustonic_logs (imei1, tenant_id, operation_date, operation_type, status, comment) VALUES (?, ?, NOW(), 'Bloqueo', 'Bloqueado', ?)`,
         [imei, tenantId || 'c-romel', message]
     );
-
     return { success: true, imei, status: 'Bloqueado' };
 }
 
 export async function unlockDevice(pool, tenantId, imei) {
-    console.log(`[Trustonic API] Solicitud de desbloqueo para IMEI: ${imei}`);
-    try {
-        await client.request({
-            method: 'POST',
-            url: `/smartphones/${imei}/unlock`,
-            headers: { tenantId: tenantId || 'bantos-msp' }
-        });
-    } catch (err) {
-        console.error(`[Trustonic API] Error en API al desbloquear IMEI ${imei}:`, err.message);
-    }
-
+    console.log(`[Trustonic API] Desbloqueo IMEI: ${imei}`);
+    const local = await getDeviceServiceType(pool, tenantId, imei);
+    const prepaid = /pre/i.test(String(local?.service || ''));
+    // POST /device/unlock (PDF 4.3): en prepago nextDue/validityDays es obligatorio
+    assertApiOk(await clientForTenant(pool, tenantId).device.unlock([imei], prepaid ? { validityDays: 15 } : {}), imei);
+    await pool.query(`UPDATE trustonic_devices SET status = 'Listo para su uso', last_change = NOW() WHERE imei1 = ? OR imei2 = ?`, [imei, imei]);
     await pool.query(
-        `UPDATE trustonic_devices SET status = 'Listo para su uso', last_change = NOW() WHERE imei1 = ? OR imei2 = ?`,
-        [imei, imei]
-    );
-
-    await pool.query(
-        `INSERT INTO trustonic_logs (imei1, tenant_id, operation_date, operation_type, status, comment) 
-         VALUES (?, ?, NOW(), 'Desbloqueo', 'Listo para su uso', 'Desbloqueado tras pago')`,
+        `INSERT INTO trustonic_logs (imei1, tenant_id, operation_date, operation_type, status, comment) VALUES (?, ?, NOW(), 'Desbloqueo', 'Listo para su uso', 'Desbloqueado tras pago')`,
         [imei, tenantId || 'c-romel']
     );
-
     return { success: true, imei, status: 'Listo para su uso' };
 }
 
-export async function deactivateDevice(pool, tenantId, imei) {
-    await pool.query(
-        `UPDATE trustonic_devices SET status = 'Inactivo', last_change = NOW() WHERE imei1 = ? OR imei2 = ?`,
-        [imei, imei]
-    );
+export async function deactivateDevice(pool, tenantId, imei, reason = 'other') {
+    // DELETE /service (PDF 3.2)
+    assertApiOk(await clientForTenant(pool, tenantId).service.deactivate([imei], { deactivateReason: reason }), imei);
+    await pool.query(`UPDATE trustonic_devices SET status = 'Inactivo', last_change = NOW() WHERE imei1 = ? OR imei2 = ?`, [imei, imei]);
     return { success: true, imei, status: 'Inactivo' };
 }
 
 export async function archiveDevice(pool, tenantId, imei) {
-    return await deactivateDevice(pool, tenantId, imei);
+    // POST /device/archive (PDF 4.6)
+    assertApiOk(await clientForTenant(pool, tenantId).device.archive([imei]), imei);
+    await pool.query(`UPDATE trustonic_devices SET status = 'Inactivo', last_change = NOW() WHERE imei1 = ? OR imei2 = ?`, [imei, imei]);
+    return { success: true, imei, status: 'Inactivo' };
 }
 
 export async function releaseDevice(pool, tenantId, imei, reason = 'Liberación por fin de contrato') {
-    await pool.query(
-        `UPDATE trustonic_devices SET status = 'Liberado', last_change = NOW() WHERE imei1 = ? OR imei2 = ?`,
-        [imei, imei]
-    );
+    // PUT /device/release (PDF 4.5). Irreversible: el dispositivo no puede volver a enrolarse.
+    assertApiOk(await clientForTenant(pool, tenantId).device.release([imei], reason), imei);
+    await pool.query(`UPDATE trustonic_devices SET status = 'Liberado', last_change = NOW() WHERE imei1 = ? OR imei2 = ?`, [imei, imei]);
     return { success: true, imei, status: 'Liberado' };
 }
 
 export async function notifyDevice(pool, tenantId, imei, title, message, type = 'HEADSUP') {
-    return { success: true, imei, message: 'Notificación registrada' };
+    // POST /device/notify (PDF 4.1). notificationType: headsup | fullscreen
+    const resp = assertApiOk(await clientForTenant(pool, tenantId).device.message([imei], title, message, /full/i.test(type) ? 'fullscreen' : 'headsup'), imei);
+    return { success: true, imei, message: 'Notificación enviada', response: resp };
 }
 
 export async function pinUnlockDevice(pool, tenantId, imei) {
-    return { success: true, imei, message: 'PIN Unlock solicitado' };
+    // POST /device/pinunlock (PDF 4.4)
+    const resp = assertApiOk(await clientForTenant(pool, tenantId).device.pinUnlock([imei]), imei);
+    return { success: true, imei, message: 'PIN Unlock solicitado', pin: resp?.pinUnlockResponseList?.[0]?.challengePin || null };
 }
 
 export async function reportStolenDevice(pool, tenantId, imei, status = 'REPORT') {
-    await pool.query(
-        `UPDATE trustonic_devices SET status = 'Robado', last_change = NOW() WHERE imei1 = ? OR imei2 = ?`,
-        [imei, imei]
-    );
+    await pool.query(`UPDATE trustonic_devices SET status = 'Robado', last_change = NOW() WHERE imei1 = ? OR imei2 = ?`, [imei, imei]);
     return { success: true, imei, status: 'Robado' };
 }
 
 export async function transferDevice(pool, tenantId, imei, targetTenantId) {
-    await pool.query(
-        `UPDATE trustonic_devices SET tenant_id = ?, last_change = NOW() WHERE imei1 = ? OR imei2 = ?`,
-        [targetTenantId, imei, imei]
-    );
+    await pool.query(`UPDATE trustonic_devices SET tenant_id = ?, last_change = NOW() WHERE imei1 = ? OR imei2 = ?`, [targetTenantId, imei, imei]);
     return { success: true, imei, targetTenantId };
 }
-

@@ -4,10 +4,10 @@ import ServiceEndpoints from './endpoints/service.js';
 import QueryEndpoints from './endpoints/query.js';
 
 export class TrustonicClient {
-  constructor(apiKey, tenantId = null) {
+  constructor(apiKey, tenantId = process.env.TRUSTONIC_TENANT_ID || null) {
     this.apiKey = apiKey;
-    this.tenantId = tenantId;
-    this.baseURL = 'https://api.cloud.trustonic.com/api/v1';
+    this.tenantId = tenantId; // Header tenantId (opcional): si no se envía, la API usa el tenant por defecto del usuario
+    this.baseURL = 'https://api.cloud.trustonic.com/api/v2';
     this.token = null;
 
     // Inicializar axios default
@@ -22,6 +22,13 @@ export class TrustonicClient {
     this.device = new DeviceEndpoints(this);
     this.service = new ServiceEndpoints(this);
     this.query = new QueryEndpoints(this);
+  }
+
+  // Cliente que opera sobre otro tenant (header tenantId). Comparte API key y token.
+  forTenant(tenantId) {
+    const c = new TrustonicClient(this.apiKey, tenantId);
+    if (this.token) { c.token = this.token; c.client.defaults.headers.common['Authorization'] = `Bearer ${this.token}`; }
+    return c;
   }
 
   async authorize() {
@@ -52,10 +59,9 @@ export class TrustonicClient {
   async request(config) {
     await this.ensureAuthorized();
     
-    // Inject tenantId if available and the endpoint doesn't already have it
-    if (this.tenantId && config.data && !config.data.tenantId) {
-       // Only inject if it's not explicitly omitted or it's a specific endpoint that needs it
-       // Trustonic typically requires tenantId in some calls, but we let endpoints pass it if needed
+    // Header tenantId (PDF API v2): por petición (config.headers.tenantId) o el tenant por defecto del cliente
+    if (this.tenantId && !(config.headers && config.headers.tenantId)) {
+      config.headers = { ...(config.headers || {}), tenantId: this.tenantId };
     }
 
     try {
