@@ -10,6 +10,7 @@ import { buildClientsModule } from './modules/clients/index.js';
 import { buildContractsModule } from './modules/contracts/index.js';
 import { buildPaymentsModule } from './modules/payments/index.js';
 import { buildTrustonicModule } from './modules/trustonic/index.js';
+import { buildSettlementsModule } from './modules/settlements/index.js';
 import { buildPaymentPlansModule } from './modules/paymentPlans/index.js';
 import { buildProductsModule } from './modules/products/index.js';
 import { buildInventoryModule } from './modules/inventory/index.js';
@@ -1696,133 +1697,12 @@ async function applyTrustonicReloadForPayment({ tenantId, contract_id, imei, ser
   return trustonicApi.reloadDevice(pool, tenantId, targetImei, days, { targetDate: np?.nextPaymentDate || null });
 }
 
-// Endpoint para cotización de Finiquito Anticipado
-app.get('/api/backoffice/contracts/:id/settlement-quote', async (req, res) => {
-  const { id } = req.params;
-  const { tenantId } = req.query;
-  try {
-    const [contracts] = await pool.query(
-      `SELECT c.*, cl.name as client_name, cl.client_number
-       FROM contract_history c
-       LEFT JOIN client_history cl ON (cl.upya_id = c.client_id AND cl.tenant_id = c.tenant_id)
-       WHERE (c.upya_id = ? OR c.contract_number = ?) AND c.tenant_id = ?`,
-      [id, id, tenantId]
-    );
-
-    if (contracts.length === 0) {
-      return res.status(404).json({ error: 'Contrato no encontrado' });
-    }
-
-    const con = contracts[0];
-    const totalValue = parseFloat(con.total_value || 0);
-
-    // Obtener la suma total abonada y validada en payments
-    const [paySum] = await pool.query(
-      `SELECT COALESCE(SUM(amount), 0) as total_paid
-       FROM payments
-       WHERE contract_id IN (?, ?) AND tenant_id = ? AND UPPER(status) IN ${PAID_STATUS_SQL}`,
-      [con.upya_id, con.contract_number, tenantId]
-    );
-
-    const paidAmount = parseFloat(paySum[0]?.total_paid || con.paid_value || 0);
-    const remainingBalance = Math.max(0, totalValue - paidAmount);
-
-    res.json({
-      contract_id: con.upya_id,
-      contract_number: con.contract_number,
-      client_name: con.client_name,
-      client_number: con.client_number,
-      total_value: totalValue,
-      paid_amount: paidAmount,
-      remaining_balance: remainingBalance,
-      status: con.status
-    });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-// Endpoint para procesar el Finiquito Anticipado
-app.post('/api/backoffice/contracts/:id/settle', async (req, res) => {
-  const { id } = req.params;
-  const { tenantId, userId, orgId, amount, discount_amount, method, notes } = req.body;
-  try {
-    const [contracts] = await pool.query(
-      `SELECT c.*, cl.name as client_name
-       FROM contract_history c
-       LEFT JOIN client_history cl ON (cl.upya_id = c.client_id AND cl.tenant_id = c.tenant_id)
-       WHERE (c.upya_id = ? OR c.contract_number = ?) AND c.tenant_id = ?`,
-      [id, id, tenantId]
-    );
-
-    if (contracts.length === 0) {
-      return res.status(404).json({ error: 'Contrato no encontrado' });
-    }
-
-    const con = contracts[0];
-    const payId = `SETTLE-${Date.now()}`;
-    const settlementAmount = parseFloat(amount || 0);
-    const discount = parseFloat(discount_amount || 0);
-    const payMethod = method || 'Transferencia SPEI';
-
-    // 1. Insertar el pago de finiquito
-    await pool.query(
-      `INSERT INTO payments (
-        upya_id, transaction_id, tenant_id, contract_id, client_id, amount, method, status, 
-        payment_date, is_settlement, discount_amount, created_by_user_id, org_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'COMPLETED', NOW(), 1, ?, ?, ?)`,
-      [
-        payId, `TX-${payId}`, tenantId, con.contract_number || con.upya_id, con.client_id,
-        settlementAmount, payMethod, discount, userId || null, orgId || null
-      ]
-    );
-
-    // 2. Actualizar el estado del contrato a SETTLED
-    const newPaidValue = parseFloat(con.paid_value || 0) + settlementAmount + discount;
-    await pool.query(
-      `UPDATE contract_history 
-       SET status = 'SETTLED', paid_value = ?
-       WHERE (upya_id = ? OR contract_number = ?) AND tenant_id = ?`,
-      [newPaidValue, con.upya_id, con.contract_number, tenantId]
-    );
-
-    // 3. Registrar log de la operación
-    try {
-      await pool.query(
-        'INSERT INTO operation_logs (user_id, tenant_id, process_type, process_id, detail, status) VALUES (?, ?, ?, ?, ?, ?)',
-        [userId || null, tenantId, 'CONTRACT_SETTLEMENT', con.contract_number || con.upya_id, JSON.stringify({ settlementAmount, discount, method: payMethod, notes }), 'SUCCESS']
-      );
-    } catch (logErr) { console.error('Error guardando log de finiquito:', logErr.message); }
-
-    // 4. Enviar actualización a Upya en tiempo real
-    pushPaymentToUpya({
-      contract_id: con.contract_number || con.upya_id,
-      client_id: con.client_id,
-      amount: settlementAmount,
-      method: `Finiquito (${payMethod})`,
-      payment_date: new Date()
-    }, tenantId);
-
-    // 5. Activar en Trustonic si viene el IMEI
-    if (req.body.imei) {
-      try {
-        console.log(`[SETTLE] Solicitando activación de Trustonic para IMEI: ${req.body.imei}`);
-        await trustonicApi.activateDevice(pool, tenantId, req.body.imei, 'Prepago');
-      } catch (trustonicErr) {
-        console.error('Error activando dispositivo en Trustonic durante el finiquito:', trustonicErr.message);
-      }
-    }
-
-    res.json({
-      success: true,
-      message: 'Crédito finiquitado exitosamente',
-      payment_id: payId,
-      settled_contract: con.contract_number || con.upya_id
-    });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
+// Finiquito anticipado: módulo por capas; Upya y Trustonic entran como puertos.
+app.use('/api/backoffice/contracts', buildSettlementsModule({ pool, rules: {
+  paidStatusSql: PAID_STATUS_SQL,
+  pushToUpya: (data, tenantId) => pushPaymentToUpya(data, tenantId),
+  activateDevice: (tenantId, imei, service) => trustonicApi.activateDevice(pool, tenantId, imei, service)
+} }));
 
 app.post('/api/backoffice/contracts/generate-and-sign', async (req, res) => {
   try {
