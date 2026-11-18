@@ -14,6 +14,8 @@ import { buildSettlementsModule } from './modules/settlements/index.js';
 import { buildCatalogImportModule } from './modules/catalogImport/index.js';
 import { buildSuperadminUsersModule } from './modules/superadminUsers/index.js';
 import { buildWebhooksModule } from './modules/webhooks/index.js';
+import { getScopeFilter } from './shared/auth/scopeFilter.js';
+import { buildOperationsModule } from './modules/operations/index.js';
 import { buildPaymentPlansModule } from './modules/paymentPlans/index.js';
 import { buildProductsModule } from './modules/products/index.js';
 import { buildInventoryModule } from './modules/inventory/index.js';
@@ -927,96 +929,9 @@ app.post('/api/sync/trustonic', async (req, res) => {
 });
 
 // --- HELPERS DE SCOPING ---
-async function getScopeFilter(tenantId, userId, role, scopeOrgId, scopeRole, tableAlias = 'ch', storeId = null, username = null) {
-  // Nivel 1: Admin Global o Superadmin (No aplica filtros extra)
-  if ((role === 'admin' || role === 'superadmin' || role === 'director') && !scopeOrgId) {
-    return { filter: '1=1', params: [] };
-  }
-
-  // Inventario para vendedor/agente: lo asignado a él y el stock sin asignar (de su tienda si la tiene)
-  if ((role === 'seller' || role === 'agent') && (tableAlias === 'i' || tableAlias === 'inventory')) {
-    const mine = `(${tableAlias}.assigned_to_user_id IS NULL OR ${tableAlias}.assigned_to_user_id = ?)`;
-    if (storeId) return { filter: `(${tableAlias}.store_id = ? OR ${tableAlias}.assigned_to_user_id = ?) AND ${mine}`, params: [storeId, userId, userId] };
-    return { filter: mine, params: [userId] };
-  }
-
-  // Multi-Store Logic
-  if (role === 'manager' && storeId) {
-    return { filter: `(${tableAlias}.store_id = ? OR ${tableAlias}.store_id IS NULL)`, params: [storeId] };
-  }
-  if ((role === 'seller' || role === 'agent') && storeId) {
-    if (role === 'agent' && (tableAlias === 'ch' || tableAlias === 'p')) {
-      return { filter: `${tableAlias}.created_by_user_id = ?`, params: [userId] };
-    }
-    return { filter: `${tableAlias}.store_id = ?`, params: [storeId] };
-  }
-
-  // Nivel 3: Staff (Solo ve lo que él creó)
-  if (scopeRole === 'STAFF') {
-    if (tableAlias === 'i' || tableAlias === 'inventory') {
-      return { filter: `${tableAlias}.assigned_to_user_id = ?`, params: [userId] };
-    }
-    if (tableAlias === 'u' || tableAlias === 'ol' || tableAlias === 'tu' || tableAlias === 'users' || tableAlias === 'operation_logs') {
-      // Para tablas que no tienen created_by_user_id, simplemente limitamos a su propio usuario o 1=0
-      return { filter: (tableAlias === 'ol' || tableAlias === 'operation_logs') ? `${tableAlias}.user_id = ?` : `${tableAlias}.id = ?`, params: [userId] };
-    }
-    return { filter: `${tableAlias}.created_by_user_id = ?`, params: [userId] };
-  }
-
-  // Nivel 2: Manager (Ve su org y todas las sub-orgs)
-  if (scopeRole === 'MANAGER' && scopeOrgId) {
-    const orgField = (tableAlias === 'i' || tableAlias === 'inventory') ? 'store_id' : 'org_id';
-    // Usamos una CTE recursiva para obtener todos los hijos de la organización
-    return { 
-      filter: `(${tableAlias}.${orgField} IN (
-        WITH RECURSIVE subordinates AS (
-          SELECT id FROM org_structure WHERE id = ?
-          UNION ALL
-          SELECT o.id FROM org_structure o INNER JOIN subordinates s ON o.parent_id = s.id
-        )
-        SELECT id FROM subordinates
-      ) OR (SELECT parent_id FROM org_structure WHERE id = ?) IS NULL)`, 
-      params: [scopeOrgId, scopeOrgId] 
-    };
-  }
-
-  // Fallback: Si no tiene rol definido o algo falló, mostramos solo lo suyo
-  if (tableAlias === 'i' || tableAlias === 'inventory') {
-    return { filter: '1=0', params: [] };
-  }
-  if (tableAlias === 'u' || tableAlias === 'ol' || tableAlias === 'tu' || tableAlias === 'users' || tableAlias === 'operation_logs') {
-    return { filter: (tableAlias === 'ol' || tableAlias === 'operation_logs') ? `${tableAlias}.user_id = ?` : `${tableAlias}.id = ?`, params: [userId] };
-  }
-  return { filter: `${tableAlias}.created_by_user_id = ?`, params: [userId] };
-}
-
 // --- ENDPOINTS DE CONSULTA ---
 
-app.get('/api/backoffice/summary', async (req, res) => {
-  const { tenantId, userId, role, orgId, scopeRole, storeId, username } = req.query;
-  if (!tenantId) return res.status(400).json({ error: 'tenantId is required' });
-  try {
-    const scopeCon = await getScopeFilter(tenantId, userId, role, orgId, scopeRole, 'ch', storeId, username);
-    const scopePay = await getScopeFilter(tenantId, userId, role, orgId, scopeRole, 'p', storeId, username);
-    const scopeInv = await getScopeFilter(tenantId, userId, role, orgId, scopeRole, 'i', storeId, username);
-
-    const [cli] = await pool.query('SELECT COUNT(*) as t FROM client_history WHERE tenant_id = ?', [tenantId]);
-    const [con] = await pool.query(`SELECT COUNT(*) as t FROM contract_history ch WHERE tenant_id = ? AND (${scopeCon.filter})`, [tenantId, ...scopeCon.params]);
-    const [inv] = await pool.query(`SELECT COUNT(*) as t FROM inventory i WHERE tenant_id = ? AND (${scopeInv.filter})`, [tenantId, ...scopeInv.params]);
-    const [pro] = await pool.query('SELECT COUNT(*) as t FROM products WHERE tenant_id = ?', [tenantId]);
-    const [dc]  = await pool.query('SELECT COUNT(*) as t FROM data_collections WHERE tenant_id = ?', [tenantId]);
-    const [pay] = await pool.query(`SELECT COALESCE(SUM(amount),0) as t FROM payments p WHERE tenant_id = ? AND (${scopePay.filter})`, [tenantId, ...scopePay.params]);
-    
-    res.json({ 
-      totalClients: cli[0].t, 
-      totalContracts: con[0].t, 
-      totalInventory: inv[0].t, 
-      totalProducts: pro[0].t,
-      totalDataCollections: dc[0].t,
-      totalPaid: pay[0].t 
-    });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
+const operationsModule = buildOperationsModule({ pool, scopeFilter: (...a) => getScopeFilter(...a), wallet: { ensure: (id, tenantId) => ensureClientWallet(id, tenantId) } });
 
 // Trustonic: claves por tenant (Sistema > Integración), enrolamiento (solo admin), dispositivos y acciones.
 // Las rutas de claves deben ir antes del router genérico de settings.
@@ -1041,63 +956,11 @@ app.use('/api/backoffice/message-templates', buildMessageTemplatesModule({ pool 
 // Usuarios: módulo por capas; el hash de contraseñas se inyecta como puerto.
 app.use('/api/backoffice/users', buildUsersModule({ pool, hasher: { hash: (p) => bcrypt.hash(p, 10) } }));
 
-app.get('/api/backoffice/actions', async (req, res) => {
-  const { tenantId } = req.query;
-  try {
-    const [rows] = await pool.query('SELECT * FROM operation_actions WHERE tenant_id = ? ORDER BY due_date ASC, status DESC', [tenantId]);
-    res.json(rows);
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-// ── SALES DRAFTS ──────────────────────────────────────────────────────────────
-app.get('/api/backoffice/drafts', async (req, res) => {
-  const { tenantId, userId, role, orgId, scopeRole, storeId, username } = req.query;
-  try {
-    const scope = await getScopeFilter(tenantId, userId, role, orgId, scopeRole, 'sd', storeId, username);
-    const [rows] = await pool.query(
-      `SELECT sd.*, u.contact_name AS creator_name
-       FROM sales_drafts sd
-       LEFT JOIN users u ON sd.created_by_user_id = u.id
-       WHERE sd.tenant_id = ? AND (${scope.filter})
-       ORDER BY sd.updated_at DESC`,
-      [tenantId, ...scope.params]
-    );
-    res.json(rows);
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-app.post('/api/backoffice/drafts', async (req, res) => {
-  const { id, tenant_id, created_by_user_id, org_id, store_id, client_name, device_name, status, payload } = req.body;
-  try {
-    await pool.query(
-      `INSERT INTO sales_drafts (id, tenant_id, created_by_user_id, org_id, store_id, client_name, device_name, status, payload)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE
-       client_name = VALUES(client_name),
-       device_name = VALUES(device_name),
-       status = VALUES(status),
-       payload = VALUES(payload)`,
-      [id, tenant_id, created_by_user_id, org_id || null, store_id || null, client_name || '', device_name || '', status || '', payload || '{}']
-    );
-    res.json({ success: true, id });
-  } catch (e) {
-    console.error('Save Draft Error:', e);
-    res.status(500).json({ error: e.message });
-  }
-});
-
-app.delete('/api/backoffice/drafts/:id', async (req, res) => {
-  const { id } = req.params;
-  const { tenantId } = req.query;
-  try {
-    await pool.query('DELETE FROM sales_drafts WHERE id = ? AND tenant_id = ?', [id, tenantId]);
-    res.json({ success: true });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
+// Operación diaria: resumen, acciones/tickets, borradores de venta y bitácora Trustonic.
+app.use('/api/backoffice/summary', operationsModule.summary);
+app.use('/api/backoffice/actions', operationsModule.actions);
+app.use('/api/backoffice/drafts', operationsModule.drafts);
+app.use('/api/backoffice/trustonic-logs', operationsModule.trustonicLogs);
 
 // Endpoint público para que el login muestre el selector de tenants (sin datos sensibles)
 const tenantsModule = buildTenantsModule({ pool });
@@ -1254,50 +1117,12 @@ app.post('/api/auth/register', async (req, res) => {
   }
 });
 
-app.post('/api/backoffice/actions', async (req, res) => {
-  try {
-    const { type, status, assigned_to, due_date, description, client_id, contract_id, tenantId } = req.body;
-    const upya_id = `TKT-${Math.floor(1000 + Math.random() * 9000)}`;
-    await pool.query(
-      'INSERT INTO operation_actions (upya_id, tenant_id, type, status, assigned_to, due_date, description, client_id, contract_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [upya_id, tenantId, type, status, assigned_to, due_date || null, description, client_id || null, contract_id || null]
-    );
-    res.json({ success: true, upya_id });
-    if (client_id) ensureClientWallet(client_id, tenantId);
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.put('/api/backoffice/actions/:id', async (req, res) => {
-  try {
-    const { type, status, assigned_to, due_date, description, client_id, contract_id, tenantId } = req.body;
-    await pool.query(
-      'UPDATE operation_actions SET type=?, status=?, assigned_to=?, due_date=?, description=?, client_id=?, contract_id=? WHERE upya_id=? AND tenant_id=?',
-      [type, status, assigned_to, due_date || null, description, client_id || null, contract_id || null, req.params.id, tenantId]
-    );
-    res.json({ success: true });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
 // Clientes: módulo por capas; la billetera externa (Dynamicore) se inyecta como puerto.
 app.use('/api/backoffice/clients', buildClientsModule({ pool, wallet: { ensure: (id, tenantId) => ensureClientWallet(id, tenantId) } }));
 
 // Dispositivos y acciones Trustonic (el proveedor entra por el puerto `gateway`).
 app.use('/api/backoffice/trustonic-devices', trustonicModule.devices);
 app.use('/api/backoffice/trustonic-actions', trustonicModule.actions);
-
-app.get('/api/backoffice/trustonic-logs', async (req, res) => {
-  const { tenantId } = req.query;
-  try {
-    const [rows] = await pool.query(`
-      SELECT l.*, d.brand, d.model, d.created_at as registration_date, d.last_connection as last_active
-      FROM trustonic_logs l
-      LEFT JOIN trustonic_devices d ON l.imei1 = d.imei1 AND l.tenant_id = d.tenant_id
-      WHERE l.tenant_id = ? 
-      ORDER BY l.operation_date DESC, l.id DESC
-    `, [tenantId]);
-    res.json(rows);
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
 
 app.post('/api/sync/trustonic-logs', async (req, res) => {
   const { tenantId } = req.body;
