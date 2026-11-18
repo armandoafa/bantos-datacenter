@@ -1,0 +1,29 @@
+import { describe, it, expect } from 'vitest';
+import { validateTransfer, assertCanOriginate, validateAssign } from '../../src/modules/inventory/domain/inventory.js';
+import { createInventoryService } from '../../src/modules/inventory/application/inventoryService.js';
+
+describe('dominio inventario', () => {
+  it('valida una transferencia', () => {
+    expect(() => validateTransfer({ destStoreId: 1, inventoryIds: [], userId: 1 })).toThrow(/required/);
+    expect(() => validateTransfer({ destStoreId: 1, inventoryIds: [1] })).toThrow(/User ID/);
+    expect(() => validateTransfer({ destStoreId: 1, inventoryIds: [1], userId: 1 })).not.toThrow();
+  });
+  it('solo la tienda central origina transferencias', () => {
+    expect(() => assertCanOriginate(null, 5)).not.toThrow();
+    expect(() => assertCanOriginate({ id: 1, name: 'Central' }, '1')).not.toThrow();
+    expect(() => assertCanOriginate({ id: 1, name: 'Central' }, 2)).toThrow(/Central/);
+  });
+  it('asignar exige vendedor y lista', () => {
+    expect(() => validateAssign({ inventoryIds: [1] })).toThrow();
+  });
+  it('asignar lista vacía no toca la base', async () => {
+    let called = false;
+    const svc = createInventoryService({ assign: async () => { called = true; } }, async () => ({}));
+    expect(await svc.assign('t', { sellerId: 1, inventoryIds: [] })).toEqual({ success: true });
+    expect(called).toBe(false);
+  });
+  it('list usa el puerto de alcance inyectado', async () => {
+    const svc = createInventoryService({ listScoped: async (t, s) => [t, s.filter] }, async () => ({ filter: '1=1', params: [] }));
+    expect(await svc.list('t-a', {})).toEqual(['t-a', '1=1']);
+  });
+});

@@ -6,6 +6,9 @@ import axios from 'axios';
 import UpyaManageClient from '../modules/upya-api-client/src/index.js';
 import pool from './config/db.js';
 import { buildOrgModule } from './modules/org/index.js';
+import { buildPaymentPlansModule } from './modules/paymentPlans/index.js';
+import { buildProductsModule } from './modules/products/index.js';
+import { buildInventoryModule } from './modules/inventory/index.js';
 import { buildTenantsModule } from './modules/tenants/index.js';
 import { buildUsersModule } from './modules/users/index.js';
 import { buildDataCollectionsModule } from './modules/dataCollections/index.js';
@@ -1099,47 +1102,7 @@ app.delete('/api/backoffice/settings/trustonic', async (req, res) => {
 
 app.use('/api/backoffice/settings', buildTenantSettingsModule({ pool }));
 
-app.get('/api/backoffice/payment-plans', async (req, res) => {
-  const { tenantId } = req.query;
-  try {
-    const [rows] = await pool.query('SELECT * FROM payment_plans WHERE tenant_id = ? ORDER BY type ASC, name ASC', [tenantId]);
-    res.json(rows);
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.post('/api/backoffice/payment-plans', async (req, res) => {
-  const { planData, tenantId } = req.body;
-  try {
-    const upya_id = planData.upya_id || `PLAN-${Date.now()}`;
-    await pool.query(
-      'INSERT INTO payment_plans (upya_id, tenant_id, type, name, product_name, total_cost, status, description, upfront_percentage, interest_percentage, frequency_days, installments_count, credit_period_months) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [upya_id, tenantId, planData.type || 'PAYG', planData.name, planData.product_name, planData.total_cost || 0, planData.status || 'Active', planData.description || '', planData.upfront_percentage || 0, planData.interest_percentage || 0, planData.frequency_days || null, planData.installments_count || null, planData.credit_period_months || 12]
-    );
-    res.json({ success: true, id: upya_id });
-  } catch (error) { res.status(500).json({ error: error.message }); }
-});
-
-app.put('/api/backoffice/payment-plans/:id', async (req, res) => {
-  const { id } = req.params;
-  const { planData, tenantId } = req.body;
-  try {
-    await pool.query(
-      'UPDATE payment_plans SET type=?, name=?, product_name=?, total_cost=?, status=?, description=?, upfront_percentage=?, interest_percentage=?, frequency_days=?, installments_count=?, credit_period_months=? WHERE upya_id = ? AND tenant_id = ?',
-      [planData.type || 'PAYG', planData.name, planData.product_name, planData.total_cost || 0, planData.status || 'Active', planData.description || '', planData.upfront_percentage || 0, planData.interest_percentage || 0, planData.frequency_days || null, planData.installments_count || null, planData.credit_period_months || 12, id, tenantId]
-    );
-    res.json({ success: true });
-  } catch (error) { res.status(500).json({ error: error.message }); }
-});
-
-app.delete('/api/backoffice/payment-plans/:id', async (req, res) => {
-  const { id } = req.params;
-  const { tenantId } = req.query;
-  try {
-    await pool.query('DELETE FROM payment_plans WHERE upya_id = ? AND tenant_id = ?', [id, tenantId]);
-    res.json({ success: true });
-  } catch (error) { res.status(500).json({ error: error.message }); }
-});
-
+app.use('/api/backoffice/payment-plans', buildPaymentPlansModule({ pool }));
 
 // Módulo con arquitectura por capas (ver src/modules/org)
 app.use('/api/backoffice/org-structure', buildOrgModule({ pool }));
@@ -2229,245 +2192,8 @@ app.post('/api/backoffice/contracts/import-and-sign', upload.single('file'), asy
   }
 });
 
-app.get('/api/backoffice/inventory', async (req, res) => {
-  const { tenantId, userId, role, orgId, scopeRole, storeId, username } = req.query;
-  try {
-    const scope = await getScopeFilter(tenantId, userId, role, orgId, scopeRole, 'inventory', storeId, username);
-    const [rows] = await pool.query(`SELECT * FROM inventory WHERE tenant_id = ? AND (${scope.filter}) ORDER BY synced_at DESC`, [tenantId, ...scope.params]);
-    res.json(rows);
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.post('/api/backoffice/inventory', async (req, res) => {
-  const { tenantId, serialNumber, model, variant, status } = req.body;
-  if (!serialNumber) return res.status(400).json({ error: 'Serial number is required' });
-  try {
-    const upyaId = 'local-' + Date.now();
-    await pool.query(
-      'INSERT INTO inventory (tenant_id, upya_id, serial_number, model, variant, status) VALUES (?, ?, ?, ?, ?, ?)',
-      [tenantId, upyaId, serialNumber, model, variant || null, status || 'UNASSIGNED']
-    );
-    res.json({ success: true, upyaId });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.post('/api/backoffice/inventory/transfer', async (req, res) => {
-  const { tenantId, originStoreId, destStoreId, inventoryIds, userId } = req.body;
-  if (!destStoreId || !Array.isArray(inventoryIds) || inventoryIds.length === 0) {
-    return res.status(400).json({ error: 'Destination store ID and inventory IDs are required' });
-  }
-  if (!userId) {
-    return res.status(400).json({ error: 'User ID is required' });
-  }
-  
-  let conn;
-  try {
-    conn = await pool.getConnection();
-    await conn.beginTransaction();
-
-    // 0. Check if tenant has a designated Central Store
-    const [centralStores] = await conn.query(
-      'SELECT id, name FROM org_structure WHERE tenant_id = ? AND is_central_store = 1 LIMIT 1',
-      [tenantId]
-    );
-    if (centralStores.length > 0) {
-      const centralStore = centralStores[0];
-      if (String(centralStore.id) !== String(originStoreId)) {
-        await conn.rollback();
-        return res.status(403).json({ 
-          error: `La tienda origen seleccionada no está autorizada para generar transferencias. Solo la Tienda Central (${centralStore.name}) puede originar transferencias en este tenant.` 
-        });
-      }
-    }
-
-    // 1. Transfer inventory: set new store_id and unassign from any user.
-    await conn.query(
-      'UPDATE inventory SET store_id = ?, assigned_to_user_id = NULL WHERE tenant_id = ? AND store_id = ? AND id IN (?)',
-      [destStoreId, tenantId, originStoreId, inventoryIds]
-    );
-
-    // 2. Create transfer record
-    const [result] = await conn.query(
-      'INSERT INTO inventory_transfers (tenant_id, origin_store_id, dest_store_id, user_id) VALUES (?, ?, ?, ?)',
-      [tenantId, originStoreId, destStoreId, userId]
-    );
-    const transferId = result.insertId;
-
-    // 3. Create items
-    const itemsData = inventoryIds.map(invId => [transferId, invId]);
-    await conn.query(
-      'INSERT INTO inventory_transfer_items (transfer_id, inventory_id) VALUES ?',
-      [itemsData]
-    );
-
-    await conn.commit();
-    res.json({ success: true, transferId });
-  } catch (e) { 
-    if (conn) await conn.rollback();
-    res.status(500).json({ error: e.message }); 
-  } finally {
-    if (conn) conn.release();
-  }
-});
-
-app.get('/api/backoffice/inventory/transfers', async (req, res) => {
-  const { tenantId, storeId, originStoreId, destStoreId, userId } = req.query;
-  
-  try {
-    let query = `
-      SELECT t.*, 
-             o.name as origin_store_name, 
-             d.name as dest_store_name, 
-             u.username as user_name,
-             (SELECT COUNT(*) FROM inventory_transfer_items WHERE transfer_id = t.id) as total_items
-      FROM inventory_transfers t
-      LEFT JOIN org_structure o ON t.origin_store_id = o.id
-      LEFT JOIN org_structure d ON t.dest_store_id = d.id
-      LEFT JOIN users u ON t.user_id = u.id
-      WHERE t.tenant_id = ?
-    `;
-    const params = [tenantId];
-
-    if (originStoreId) {
-      query += ' AND t.origin_store_id = ?';
-      params.push(originStoreId);
-    }
-    if (destStoreId) {
-      query += ' AND t.dest_store_id = ?';
-      params.push(destStoreId);
-    }
-    if (userId) {
-      query += ' AND t.user_id = ?';
-      params.push(userId);
-    }
-    // Si se pasa storeId general (ej: un agente o manager que solo puede ver lo suyo), podríamos filtrar si es origen o destino
-    if (storeId) {
-      query += ' AND (t.origin_store_id = ? OR t.dest_store_id = ?)';
-      params.push(storeId, storeId);
-    }
-
-    query += ' ORDER BY t.transferred_at DESC';
-
-    const [rows] = await pool.query(query, params);
-    
-    // Obtener items por cada transfer para mostrar detalles
-    for (let row of rows) {
-      const [items] = await pool.query(`
-        SELECT i.id, i.serial_number, i.model, i.variant 
-        FROM inventory_transfer_items ti
-        JOIN inventory i ON ti.inventory_id = i.id
-        WHERE ti.transfer_id = ?
-      `, [row.id]);
-      row.items = items;
-    }
-
-    res.json({ success: true, data: rows });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.post('/api/backoffice/inventory/transfers/:id/revert', async (req, res) => {
-  const transferId = req.params.id;
-  const { tenantId, userId } = req.body;
-
-  if (!userId) {
-    return res.status(400).json({ error: 'User ID is required' });
-  }
-
-  let conn;
-  try {
-    conn = await pool.getConnection();
-    await conn.beginTransaction();
-
-    const [transfers] = await conn.query('SELECT * FROM inventory_transfers WHERE id = ? AND tenant_id = ?', [transferId, tenantId]);
-    if (transfers.length === 0) {
-      throw new Error('Transferencia no encontrada');
-    }
-    const transfer = transfers[0];
-
-    if (transfer.is_reverted) {
-      throw new Error('La transferencia ya ha sido revertida');
-    }
-
-    const [items] = await conn.query('SELECT inventory_id FROM inventory_transfer_items WHERE transfer_id = ?', [transferId]);
-    const inventoryIds = items.map(item => item.inventory_id);
-
-    if (inventoryIds.length > 0) {
-      // Devolver los items a la tienda origen
-      await conn.query(
-        'UPDATE inventory SET store_id = ? WHERE tenant_id = ? AND store_id = ? AND id IN (?)',
-        [transfer.origin_store_id, tenantId, transfer.dest_store_id, inventoryIds]
-      );
-    }
-
-    // Marcar la transferencia como revertida
-    await conn.query(
-      'UPDATE inventory_transfers SET is_reverted = TRUE, reverted_at = CURRENT_TIMESTAMP, reverted_by = ? WHERE id = ?',
-      [userId, transferId]
-    );
-
-    await conn.commit();
-    res.json({ success: true });
-  } catch (e) {
-    if (conn) await conn.rollback();
-    res.status(500).json({ error: e.message });
-  } finally {
-    if (conn) conn.release();
-  }
-});
-
-
-app.post('/api/backoffice/inventory/assign', async (req, res) => {
-  const { tenantId, storeId, sellerId, inventoryIds } = req.body;
-  console.log('--- INVENTORY ASSIGN CALLED ---', { tenantId, storeId, sellerId, inventoryIds });
-  if (!sellerId || !Array.isArray(inventoryIds)) {
-    console.log('--- INVENTORY ASSIGN ERROR: Missing sellerId or inventoryIds ---');
-    return res.status(400).json({ error: 'Seller ID and inventory IDs are required' });
-  }
-  
-  try {
-    if (inventoryIds.length > 0) {
-      console.log(`Executing UPDATE inventory SET assigned_to_user_id = ${sellerId} WHERE tenant_id = ${tenantId} AND id IN (${inventoryIds.join(',')})`);
-      const [result] = await pool.query(
-        'UPDATE inventory SET assigned_to_user_id = ? WHERE tenant_id = ? AND id IN (?)',
-        [sellerId, tenantId, inventoryIds]
-      );
-      console.log('--- INVENTORY ASSIGN RESULT ---', result);
-    } else {
-      console.log('--- INVENTORY ASSIGN: Empty inventoryIds ---');
-    }
-    res.json({ success: true });
-  } catch (e) {
-    console.error('--- INVENTORY ASSIGN CATCH ERROR ---', e.message);
-    res.status(500).json({ error: e.message });
-  }
-});
-app.post('/api/backoffice/inventory/unassign', async (req, res) => {
-  const { tenantId, storeId, inventoryIds } = req.body;
-  if (!Array.isArray(inventoryIds) || inventoryIds.length === 0) {
-    return res.status(400).json({ error: 'Inventory IDs are required' });
-  }
-  
-  try {
-    await pool.query(
-      'UPDATE inventory SET assigned_to_user_id = NULL WHERE tenant_id = ? AND id IN (?)',
-      [tenantId, inventoryIds]
-    );
-    res.json({ success: true });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.put('/api/backoffice/inventory/:id', async (req, res) => {
-  const { id } = req.params;
-  const { tenantId, serialNumber, model, variant, status } = req.body;
-  if (!serialNumber) return res.status(400).json({ error: 'Serial number is required' });
-  try {
-    await pool.query(
-      'UPDATE inventory SET serial_number = ?, model = COALESCE(?, model), variant = COALESCE(?, variant), status = COALESCE(?, status) WHERE (id = ? OR upya_id = ?) AND tenant_id = ?',
-      [serialNumber, model || null, variant || null, status || null, id, id, tenantId]
-    );
-    res.json({ success: true });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
+// Inventario y transferencias: módulo por capas; la visibilidad por rol se inyecta como puerto.
+app.use('/api/backoffice/inventory', buildInventoryModule({ pool, scopeFilter: (...a) => getScopeFilter(...a) }));
 
 app.get('/api/backoffice/payments', async (req, res) => {
   const { tenantId, userId, role, orgId, scopeRole, storeId, username } = req.query;
@@ -3001,101 +2727,6 @@ app.post('/api/backoffice/manufacturers', async (req, res) => {
   }
 });
 
-app.get('/api/backoffice/products', async (req, res) => {
-  const { tenantId, userId, role, scopeRole, orgId, storeId } = req.query;
-  try {
-    const isSeller = (scopeRole === 'STAFF' || role === 'seller' || role === 'agent' || role === 'assistant');
-    
-    if (isSeller && userId) {
-      // Find the models assigned to this seller
-      const [assignedInventory] = await pool.query('SELECT model, variant, COUNT(*) as count FROM inventory WHERE tenant_id = ? AND assigned_to_user_id = ? AND status != ? GROUP BY model, variant', [tenantId, userId, 'SOLD']);
-      
-      const [rows] = await pool.query('SELECT * FROM products WHERE tenant_id = ? ORDER BY name ASC', [tenantId]);
-      
-      // Attach availability count
-      const matchesProduct = (invModel, prodName) => {
-        if (!invModel || !prodName) return false;
-        const iM = invModel.toLowerCase();
-        const pN = prodName.toLowerCase();
-        if (iM === pN) return true;
-        if (iM.includes(pN) || pN.includes(iM)) return true;
-        
-        const extractWords = (str) => str.replace(/[^a-z0-9]/g, ' ').split(/\s+/).filter(w => w.length > 2);
-        const iMWords = extractWords(iM);
-        const pNWords = extractWords(pN);
-        
-        const intersection = iMWords.filter(w => pNWords.includes(w));
-        return intersection.length >= 2 && intersection.some(w => /\d/.test(w));
-      };
-
-      let result = rows.map(prod => {
-        const matchedInv = assignedInventory.filter(i => {
-          const matchModel = matchesProduct(i.model, prod.name);
-          const invVariant = (i.variant || '').trim().toLowerCase();
-          const prodVariant = (prod.variant || '').trim().toLowerCase();
-          return matchModel && invVariant === prodVariant;
-        });
-        const stock = matchedInv.reduce((acc, i) => acc + i.count, 0);
-        return { ...prod, stock_available: stock };
-      });
-      // Filter out out-of-stock products for specific agents
-      result = result.filter(prod => prod.stock_available > 0);
-      return res.json(result);
-    } else {
-      let { filter: scopeFilter, params: scopeParams } = await getScopeFilter(tenantId, userId, role, orgId, scopeRole, 'inventory', storeId);
-      
-      let inventoryQuery = `SELECT model, variant, COUNT(*) as count FROM inventory WHERE tenant_id = ? AND status != ? AND ${scopeFilter} GROUP BY model, variant`;
-      let inventoryParams = [tenantId, 'SOLD', ...scopeParams];
-
-      console.log('--- PRODUCT DEBUG ---', { tenantId, userId, role, orgId, scopeRole, storeId, inventoryQuery, inventoryParams });
-
-      const [inventory] = await pool.query(inventoryQuery, inventoryParams);
-      console.log('--- PRODUCT DEBUG INVENTORY ---', inventory.filter(i => i.model === 'Oppo Reno 10' || i.model === 'Samsung Galaxy S23'));
-
-      const [rows] = await pool.query('SELECT * FROM products WHERE tenant_id = ? ORDER BY name ASC', [tenantId]);
-      
-      const matchesProduct = (invModel, prodName) => {
-        if (!invModel || !prodName) return false;
-        const iM = invModel.toLowerCase();
-        const pN = prodName.toLowerCase();
-        if (iM === pN) return true;
-        if (iM.includes(pN) || pN.includes(iM)) return true;
-        
-        const extractWords = (str) => str.replace(/[^a-z0-9]/g, ' ').split(/\s+/).filter(w => w.length > 2);
-        const iMWords = extractWords(iM);
-        const pNWords = extractWords(pN);
-        
-        const intersection = iMWords.filter(w => pNWords.includes(w));
-        return intersection.length >= 2 && intersection.some(w => /\d/.test(w));
-      };
-
-      let result = rows.map(prod => {
-        const matchedInv = inventory.filter(i => {
-          const matchModel = matchesProduct(i.model, prod.name);
-          const invVariant = (i.variant || '').trim().toLowerCase();
-          const prodVariant = (prod.variant || '').trim().toLowerCase();
-          return matchModel && invVariant === prodVariant;
-        });
-        const stock = matchedInv.reduce((acc, i) => acc + i.count, 0);
-        return { ...prod, stock_available: stock };
-      });
-      
-      console.log('--- PRODUCT RESULTS ---', result.filter(r => r.name.includes('Oppo')));
-
-      // Filter out out-of-stock products for specific stores, EXCEPT "Tienda Central"
-      if (orgId) {
-        const [orgRows] = await pool.query('SELECT name FROM org_structure WHERE id = ?', [orgId]);
-        const isCentralStore = orgRows.length > 0 && orgRows[0].name.toUpperCase().includes('CENTRAL');
-        if (!isCentralStore) {
-          result = result.filter(prod => prod.stock_available > 0);
-        }
-      }
-      
-      res.json(result);
-    }
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
 app.get('/api/debug-inventory', async (req, res) => {
   const { tenantId } = req.query;
   try {
@@ -3109,43 +2740,6 @@ app.use('/api/backoffice/data-collections', buildDataCollectionsModule({
   pool,
   remote: { update: (tenantId, id, data) => new UpyaManageClient(process.env.UPYA_USER, process.env.UPYA_PASS, tenantId).dataCollections.update(id, data) }
 }));
-
-app.post('/api/backoffice/products', async (req, res) => {
-  const { username, password, productData, tenantId } = req.body;
-  try {
-    const upya = new UpyaManageClient(process.env.UPYA_USER, process.env.UPYA_PASS, tenantId);
-    const upya_id = productData.upya_id || productData.productReference || `PROD-${Date.now()}`;
-    await pool.query(
-      `INSERT INTO products (upya_id, tenant_id, name, model, variant, category, reference, is_lockable, manufacturer, is_serialized, description, status, picture_url, tac, build, default_managed_by, base_value, vat_rate) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [upya_id, tenantId, productData.name, productData.model || null, productData.variant || null, productData.category, productData.productReference, productData.lockable, productData.manufacturer, !productData.nonSerialized, productData.description, productData.status || 'Active', productData.picture_url, productData.tac, productData.build, productData.default_managed_by, productData.base_value || 0, productData.vat_rate || 0]
-    );
-    const [user] = await pool.query('SELECT id FROM users WHERE username = ?', [username]);
-    if (user.length > 0) await pool.query('INSERT INTO operation_logs (user_id, process_type, process_id, detail, status) VALUES (?, ?, ?, ?, ?)', [user[0].id, 'PRODUCT_CREATE', upya_id, JSON.stringify(productData), 'SUCCESS']);
-    res.json({ success: true, id: upya_id });
-  } catch (error) { res.status(500).json({ error: error.message }); }
-});
-
-app.put('/api/backoffice/products/:id', async (req, res) => {
-  const { id } = req.params;
-  const { username, password, productData, tenantId } = req.body;
-  try {
-    const upya = new UpyaManageClient(process.env.UPYA_USER, process.env.UPYA_PASS, tenantId);
-    // await upya.products.update(id, productData); // Comentado para evitar efectos secundarios en Upya durante pruebas
-    await pool.query(`UPDATE products SET name=?, model=?, variant=?, category=?, reference=?, is_lockable=?, manufacturer=?, is_serialized=?, description=?, picture_url=?, tac=?, build=?, default_managed_by=?, base_value=?, vat_rate=? WHERE upya_id = ? AND tenant_id = ?`, [productData.name, productData.model || null, productData.variant || null, productData.category, productData.productReference, productData.lockable, productData.manufacturer, !productData.nonSerialized, productData.description, productData.picture_url, productData.tac, productData.build, productData.default_managed_by, productData.base_value || 0, productData.vat_rate || 0, id, tenantId]);
-    const [user] = await pool.query('SELECT id FROM users WHERE username = ?', [username]);
-    if (user.length > 0) await pool.query('INSERT INTO operation_logs (user_id, tenant_id, process_type, process_id, detail, status) VALUES (?, ?, ?, ?, ?, ?)', [user[0].id, tenantId, 'PRODUCT_EDIT', id, JSON.stringify(productData), 'SUCCESS']);
-    res.json({ success: true });
-  } catch (error) { res.status(500).json({ error: error.message }); }
-});
-
-app.delete('/api/backoffice/products/:id', async (req, res) => {
-  const { id } = req.params;
-  const { tenantId } = req.query;
-  try {
-    await pool.query('DELETE FROM products WHERE upya_id = ? AND tenant_id = ?', [id, tenantId]);
-    res.json({ success: true });
-  } catch (error) { res.status(500).json({ error: error.message }); }
-});
 
 // BATCH IMPORT PRODUCTS & INVENTORY FROM EXCEL (MULTI-TENANT ENFORCED)
 app.post('/api/backoffice/products/import-batch', async (req, res) => {
@@ -3233,6 +2827,9 @@ app.post('/api/backoffice/products/import-batch', async (req, res) => {
     res.status(500).json({ success: false, message: 'Error procesando la importación masiva: ' + error.message });
   }
 });
+
+// Catálogo de productos: módulo por capas (import-batch se declara arriba y tiene prioridad).
+app.use('/api/backoffice/products', buildProductsModule({ pool, scopeFilter: (...a) => getScopeFilter(...a) }));
 
 app.get('/api/backoffice/audit', async (req, res) => {
   const { tenantId, userId, role, scopeOrgId, scopeRole } = req.query;
