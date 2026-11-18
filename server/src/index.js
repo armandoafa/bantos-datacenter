@@ -7,6 +7,7 @@ import UpyaManageClient from '../modules/upya-api-client/src/index.js';
 import pool from './config/db.js';
 import { buildOrgModule } from './modules/org/index.js';
 import { buildClientsModule } from './modules/clients/index.js';
+import { buildContractsModule } from './modules/contracts/index.js';
 import { buildPaymentPlansModule } from './modules/paymentPlans/index.js';
 import { buildProductsModule } from './modules/products/index.js';
 import { buildInventoryModule } from './modules/inventory/index.js';
@@ -1703,159 +1704,14 @@ app.get('/api/backoffice/contracts/:id/pdf', async (req, res) => {
   }
 });
 
-app.get('/api/backoffice/contracts', async (req, res) => {
-  const { tenantId, userId, role, orgId, scopeRole, storeId, username } = req.query;
-  try {
-    const scope = await getScopeFilter(tenantId, userId, role, orgId, scopeRole, 'ch', storeId, username);
-    const [rows] = await pool.query(
-      `SELECT ch.*, cl.name AS client_name, cl.email, cl.external_id AS client_external_id, u.contact_name AS creator_name 
-       FROM contract_history ch 
-       LEFT JOIN client_history cl ON (ch.client_id = cl.upya_id OR (ch.client_number = cl.client_number AND ch.client_number IS NOT NULL)) 
-       AND ch.tenant_id = cl.tenant_id
-       LEFT JOIN users u ON ch.created_by_user_id = u.id
-       WHERE ch.tenant_id = ? AND (${scope.filter})
-       ORDER BY ch.synced_at DESC`,
-      [tenantId, ...scope.params]
-    );
-    // Plazo (nº de cuotas) desde el catálogo de planes y estado del equipo desde Trustonic
-    let plans = [];
-    let devs = [];
-    try {
-      [plans] = await pool.query('SELECT upya_id, name, installments_count FROM payment_plans WHERE tenant_id = ?', [tenantId]);
-      const imeis = [...new Set(rows.map(r => r.imei).filter(Boolean))];
-      if (imeis.length) [devs] = await pool.query('SELECT imei1, imei2, status FROM trustonic_devices WHERE tenant_id = ? AND (imei1 IN (?) OR imei2 IN (?))', [tenantId, imeis, imeis]);
-    } catch (pe) { console.error('contracts enrich:', pe.message); }
-    const planById = new Map(plans.map(p => [String(p.upya_id), p]));
-    const planByName = new Map(plans.map(p => [normalizePlanName(p.name), p]));
-    const devByImei = new Map();
-    devs.forEach(d => { if (d.imei1) devByImei.set(String(d.imei1), d.status); if (d.imei2) devByImei.set(String(d.imei2), d.status); });
-    const addDaysStr = (s, n) => { const [y, m, d] = s.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d) + n * 86400000).toISOString().slice(0, 10); };
-    res.json(rows.map(r => {
-      const np = computeNextPayment(r);
-      const reg = toDateOnly(r.registration_date);
-      const plan = planById.get(String(r.plan_id)) || planByName.get(normalizePlanName(r.deal_name));
-      const amount = Number(r.repayment_amount || 0);
-      let n = Number(plan?.installments_count || 0);
-      if (!n && amount > 0) n = Math.round((Number(r.total_value || 0) - Number(r.upfront_payment || 0)) / amount);
-      const freq = parseInt(r.repayment_frequency, 10) || 15;
-      return {
-        ...r, registration_date: reg, next_payment_date: np.nextPaymentDate, next_payment_status: np.status,
-        days_overdue: np.daysOverdue, days_until_payment: np.daysUntil, installments_covered: np.installmentsCovered,
-        installments_total: n || null,
-        next_installment_number: np.status === 'paid' ? null : np.installmentsCovered + 1,
-        contract_end_date: reg && n ? addDaysStr(reg, n * freq) : null,
-        device_status: r.imei ? (devByImei.get(String(r.imei)) || null) : null
-      };
-    }));
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.post('/api/backoffice/contracts', async (req, res) => {
-  try {
-    const { upya_id, contract_number, client_id, product_name, deal_name, total_value, paid_value, status, signature_image, tenantId, userId, orgId, imei: rawImei } = req.body;
-    const id = upya_id || `CTR-${Date.now()}`;
-    let imei = null;
-    try {
-      imei = await validateContractImei(pool, tenantId, rawImei, { required: false, excludeIds: [id, contract_number] });
-    } catch (vErr) { return res.status(vErr.status || 400).json({ error: vErr.message }); }
-    await pool.query(
-      'INSERT INTO contract_history (upya_id, tenant_id, contract_number, client_id, product_name, deal_name, total_value, paid_value, status, signature_image, created_by_user_id, org_id, imei) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [id, tenantId, contract_number || null, client_id || null, product_name || null, deal_name || null, total_value || 0, paid_value || 0, status || 'Signed', signature_image || null, userId || null, orgId || null, imei]
-    );
-    if (req.body.document_number) {
-      await pool.query('UPDATE contract_history SET document_number = ? WHERE upya_id = ? AND tenant_id = ?', [String(req.body.document_number).trim(), id, tenantId]);
-      if (client_id) await pool.query('UPDATE client_history SET external_id = ? WHERE upya_id = ? AND tenant_id = ?', [String(req.body.document_number).trim(), client_id, tenantId]);
-    }
-    try {
-      await pool.query('UPDATE contract_history SET registration_date = ? WHERE upya_id = ? AND tenant_id = ?', [req.body.registration_date || new Date(), id, tenantId]);
-      await applyPlanToContract(pool, tenantId, id, { planName: deal_name });
-      if (req.body.repayment_frequency || req.body.repayment_amount || req.body.upfront_payment) {
-        await pool.query('UPDATE contract_history SET repayment_frequency = COALESCE(?, repayment_frequency), repayment_amount = COALESCE(?, repayment_amount), upfront_payment = COALESCE(?, upfront_payment) WHERE upya_id = ? AND tenant_id = ?',
-          [parseInt(req.body.repayment_frequency, 10) || null, Number(req.body.repayment_amount) || null, req.body.upfront_payment !== undefined && req.body.upfront_payment !== '' ? Number(req.body.upfront_payment) : null, id, tenantId]);
-      }
-      await refreshContractNextPayment(pool, tenantId, id);
-    } catch (pErr) { console.error('Error calculando plan/próximo pago del contrato nuevo:', pErr.message); }
-    res.json({ success: true, id });
-    if (client_id) ensureClientWallet(client_id, tenantId, total_value);
-    
-    // Log creation
-    try {
-      await pool.query(
-        'INSERT INTO operation_logs (user_id, tenant_id, process_type, process_id, detail, status) VALUES (?, ?, ?, ?, ?, ?)',
-        [userId || null, tenantId, 'CONTRACT_CREATE', id, JSON.stringify({ contract_number, product_name, total_value, status }), 'SUCCESS']
-      );
-    } catch(err) { console.error('Error logging contract create:', err.message); }
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.put('/api/backoffice/contracts/:id', async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { contract_number, client_id, product_name, deal_name, total_value, paid_value, status, signature_image, tenantId, userId } = req.body;
-    const [prevRows] = await pool.query('SELECT deal_name FROM contract_history WHERE (upya_id = ? OR contract_number = ?) AND tenant_id = ? LIMIT 1', [id, id, tenantId]);
-    const planChanged = prevRows.length > 0 && !!deal_name && String(prevRows[0].deal_name || '').trim().toUpperCase() !== String(deal_name).trim().toUpperCase();
-    await pool.query(
-      'UPDATE contract_history SET contract_number=?, client_id=?, product_name=?, deal_name=?, total_value=?, paid_value=?, status=?, signature_image=? WHERE (upya_id = ? OR contract_number = ?) AND tenant_id = ?',
-      [contract_number || null, client_id || null, product_name || null, deal_name || null, total_value || 0, paid_value || 0, status || 'Signed', signature_image || null, id, id, tenantId]
-    );
-    if (req.body.imei) {
-      let editImei;
-      try {
-        editImei = await validateContractImei(pool, tenantId, req.body.imei, { required: false, excludeIds: [id, contract_number] });
-      } catch (vErr) { return res.status(vErr.status || 400).json({ error: vErr.message }); }
-      await pool.query('UPDATE contract_history SET imei = ? WHERE (upya_id = ? OR contract_number = ?) AND tenant_id = ?', [editImei, id, id, tenantId]);
-    }
-    if (req.body.document_number !== undefined) {
-      const docNum = String(req.body.document_number || '').trim() || null;
-      await pool.query('UPDATE contract_history SET document_number = ? WHERE (upya_id = ? OR contract_number = ?) AND tenant_id = ?', [docNum, id, id, tenantId]);
-      if (docNum && client_id) {
-        await pool.query('UPDATE client_history SET external_id = ? WHERE upya_id = ? AND tenant_id = ?', [docNum, client_id, tenantId]);
-      }
-    }
-    try {
-      const rf = parseInt(req.body.repayment_frequency, 10) || null;
-      const ra = Number(req.body.repayment_amount) || null;
-      const up = req.body.upfront_payment !== undefined && req.body.upfront_payment !== '' && req.body.upfront_payment !== null ? Number(req.body.upfront_payment) : null;
-      if (req.body.registration_date !== undefined) {
-        await pool.query('UPDATE contract_history SET registration_date = ? WHERE (upya_id = ? OR contract_number = ?) AND tenant_id = ?', [toDateOnly(req.body.registration_date), id, id, tenantId]);
-      }
-      if (planChanged) {
-        // Cambió el plan: se aplican frecuencia, enganche y cuota del nuevo plan
-        await applyPlanToContract(pool, tenantId, id, { planName: deal_name, force: true });
-      } else {
-        await applyPlanToContract(pool, tenantId, id, { planName: deal_name });
-        await pool.query('UPDATE contract_history SET repayment_frequency = COALESCE(?, repayment_frequency), repayment_amount = COALESCE(?, repayment_amount), upfront_payment = COALESCE(?, upfront_payment) WHERE (upya_id = ? OR contract_number = ?) AND tenant_id = ?', [rf, ra, up, id, id, tenantId]);
-      }
-      await refreshContractNextPayment(pool, tenantId, id);
-    } catch (pErr) { console.error('Error recalculando plan/próximo pago:', pErr.message); }
-    res.json({ success: true });
-
-    // Log update
-    try {
-      await pool.query(
-        'INSERT INTO operation_logs (user_id, tenant_id, process_type, process_id, detail, status) VALUES (?, ?, ?, ?, ?, ?)',
-        [userId || null, tenantId, 'CONTRACT_EDIT', id, JSON.stringify({ status, product_name }), 'SUCCESS']
-      );
-    } catch(err) { console.error('Error logging contract edit:', err.message); }
-  } catch (e) { 
-    res.status(500).json({ error: e.message }); 
-  }
-});
-
-app.post('/api/backoffice/contracts/:id/sign', async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { signatureData, tenantId } = req.body;
-    console.log(`>>> [SIGN] Signing contract: ${id} for tenant: ${tenantId}`);
-    await pool.query(
-      'UPDATE contract_history SET status="FIRMADO", signature_image=? WHERE (upya_id = ? OR contract_number = ?) AND tenant_id = ?',
-      [signatureData, id, id, tenantId]
-    );
-    res.json({ success: true });
-  } catch (e) { 
-    res.status(500).json({ error: e.message }); 
-  }
-});
+app.use('/api/backoffice/contracts', buildContractsModule({ pool, rules: {
+  scopeFilter: (...a) => getScopeFilter(...a),
+  validateImei: (tenantId, imei, opts) => validateContractImei(pool, tenantId, imei, opts),
+  applyPlan: (tenantId, id, opts) => applyPlanToContract(pool, tenantId, id, opts),
+  refreshNextPayment: (tenantId, id) => refreshContractNextPayment(pool, tenantId, id),
+  computeNextPayment, toDateOnly, normalizePlanName,
+  ensureWallet: (clientId, tenantId, total) => ensureClientWallet(clientId, tenantId, total)
+} }));
 // Scan sessions memory store
 const scanSessions = new Map();
 
