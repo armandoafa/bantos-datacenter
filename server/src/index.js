@@ -11,6 +11,8 @@ import { buildContractsModule } from './modules/contracts/index.js';
 import { buildPaymentsModule } from './modules/payments/index.js';
 import { buildTrustonicModule } from './modules/trustonic/index.js';
 import { buildSettlementsModule } from './modules/settlements/index.js';
+import { buildCatalogImportModule } from './modules/catalogImport/index.js';
+import { buildSuperadminUsersModule } from './modules/superadminUsers/index.js';
 import { buildPaymentPlansModule } from './modules/paymentPlans/index.js';
 import { buildProductsModule } from './modules/products/index.js';
 import { buildInventoryModule } from './modules/inventory/index.js';
@@ -1826,31 +1828,9 @@ app.post('/api/backoffice/models', async (req, res) => {
   }
 });
 
-app.get('/api/backoffice/manufacturers', async (req, res) => {
-  const { tenantId } = req.query;
-  try {
-    const [rows] = await pool.query('SELECT manufacturer FROM product_manufacturers WHERE tenant_id = ? ORDER BY manufacturer ASC', [tenantId]);
-    res.json(rows.map(r => r.manufacturer));
-  } catch (error) {
-    console.error('Error fetching manufacturers:', error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-app.post('/api/backoffice/manufacturers', async (req, res) => {
-  const { tenantId } = req.query;
-  const { manufacturer } = req.body;
-  if (!tenantId || !manufacturer) {
-    return res.status(400).json({ error: 'Missing required fields' });
-  }
-  try {
-    await pool.query('INSERT IGNORE INTO product_manufacturers (tenant_id, manufacturer) VALUES (?, ?)', [tenantId, manufacturer]);
-    res.json({ success: true, manufacturer });
-  } catch (error) {
-    console.error('Error adding manufacturer:', error);
-    res.status(500).json({ error: error.message });
-  }
-});
+// Fabricantes e importación masiva de catálogo: módulo por capas.
+const catalogImport = buildCatalogImportModule({ pool });
+app.use('/api/backoffice/manufacturers', catalogImport.manufacturers);
 
 app.get('/api/debug-inventory', async (req, res) => {
   const { tenantId } = req.query;
@@ -1866,92 +1846,8 @@ app.use('/api/backoffice/data-collections', buildDataCollectionsModule({
   remote: { update: (tenantId, id, data) => new UpyaManageClient(process.env.UPYA_USER, process.env.UPYA_PASS, tenantId).dataCollections.update(id, data) }
 }));
 
-// BATCH IMPORT PRODUCTS & INVENTORY FROM EXCEL (MULTI-TENANT ENFORCED)
-app.post('/api/backoffice/products/import-batch', async (req, res) => {
-  const { username, tenantId, items } = req.body;
-  if (!tenantId || !Array.isArray(items) || items.length === 0) {
-    return res.status(400).json({ success: false, message: 'Tenant ID y lista de elementos son requeridos.' });
-  }
-
-  try {
-    let productsCount = 0;
-    let inventoryCount = 0;
-    let devicesCount = 0;
-
-    for (const item of items) {
-      const productName = (item.name || item.model || 'Producto Sin Nombre').trim();
-      const ref = (item.reference || item.sku || `REF-${Date.now()}-${Math.floor(Math.random()*1000)}`).trim();
-      const upyaId = `IMPORT-${ref}`;
-      const category = (item.category || 'General').trim();
-      const manufacturer = (item.manufacturer || item.brand || 'Genérico').trim();
-      const baseValue = parseFloat(item.base_value) || 0;
-      const isSerialized = !!(item.serial_number || item.imei1);
-
-      // 1. Insert or Update Catalog Product
-      const modelVal = (item.model || '').trim() || null;
-      const variantVal = (item.variant || '').trim() || null;
-      await pool.query(
-        `INSERT INTO products (upya_id, tenant_id, name, model, variant, category, reference, is_lockable, manufacturer, is_serialized, description, status, base_value)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?)
-         ON DUPLICATE KEY UPDATE 
-           name = VALUES(name),
-           model = VALUES(model),
-           variant = VALUES(variant),
-           category = VALUES(category), 
-           manufacturer = VALUES(manufacturer), 
-           base_value = VALUES(base_value)`,
-        [upyaId, tenantId, productName, modelVal, variantVal, category, ref, item.is_lockable ? 1 : 0, manufacturer, isSerialized ? 1 : 0, item.description || 'Importado vía Excel', baseValue]
-      );
-      productsCount++;
-
-      // 2. Insert Serial Number into inventory (if present)
-      if (item.serial_number && String(item.serial_number).trim()) {
-        const sn = String(item.serial_number).trim();
-        const invUpyaId = `INV-${sn}`;
-        await pool.query(
-          `INSERT INTO inventory (upya_id, serial_number, tenant_id, model, status)
-           VALUES (?, ?, ?, ?, 'In Stock')
-           ON DUPLICATE KEY UPDATE model = VALUES(model), status = VALUES(status)`,
-          [invUpyaId, sn, tenantId, productName]
-        );
-        inventoryCount++;
-      }
-
-      // 3. Insert IMEI into trustonic_devices (if present)
-      if (item.imei1 && String(item.imei1).trim()) {
-        const imei1Val = String(item.imei1).trim();
-        const imei2Val = item.imei2 ? String(item.imei2).trim() : null;
-        await pool.query(
-          `INSERT INTO trustonic_devices (imei1, imei2, tenant_id, service, status, brand, model)
-           VALUES (?, ?, ?, 'Prepago', 'Listo para su uso', ?, ?)
-           ON DUPLICATE KEY UPDATE brand = VALUES(brand), model = VALUES(model)`,
-          [imei1Val, imei2Val, tenantId, manufacturer, productName]
-        );
-        devicesCount++;
-      }
-    }
-
-    // Audit log
-    if (username) {
-      const [user] = await pool.query('SELECT id FROM users WHERE username = ?', [username]);
-      if (user.length > 0) {
-        await pool.query(
-          'INSERT INTO operation_logs (user_id, tenant_id, process_type, process_id, detail, status) VALUES (?, ?, ?, ?, ?, ?)',
-          [user[0].id, tenantId, 'PRODUCT_IMPORT_BATCH', `IMPORT-${Date.now()}`, JSON.stringify({ count: items.length, productsCount, inventoryCount, devicesCount }), 'SUCCESS']
-        );
-      }
-    }
-
-    res.json({
-      success: true,
-      message: `Importación completada: ${productsCount} productos, ${inventoryCount} series, ${devicesCount} IMEIs procesados.`,
-      stats: { productsCount, inventoryCount, devicesCount, total: items.length }
-    });
-  } catch (error) {
-    console.error('Error in batch product import:', error);
-    res.status(500).json({ success: false, message: 'Error procesando la importación masiva: ' + error.message });
-  }
-});
+// Importación masiva desde Excel (multi-tenant): debe declararse antes del router de /products.
+app.use('/api/backoffice/products/import-batch', catalogImport.importBatch);
 
 // Catálogo de productos: módulo por capas (import-batch se declara arriba y tiene prioridad).
 app.use('/api/backoffice/products', buildProductsModule({ pool, scopeFilter: (...a) => getScopeFilter(...a) }));
@@ -2749,114 +2645,8 @@ app.post('/api/superadmin/auth', async (req, res) => {
 
 app.use('/api/superadmin/tenants', tenantsModule.superadminRouter);
 
-app.get('/api/superadmin/users', async (req, res) => {
-  try {
-    const [rows] = await pool.query(
-      `SELECT u.id, u.username, u.email, u.tenant_id, u.role, u.status, u.created_at,
-              s.org_id, s.role as scope_role, o.name as org_name, o.type as org_type
-       FROM users u
-       LEFT JOIN user_scopes s ON u.id = s.user_id
-       LEFT JOIN org_structure o ON s.org_id = o.id`
-    );
-    res.json(rows);
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-app.post('/api/superadmin/users', async (req, res) => {
-  const { username, email, password, tenant_id, role, status, org_id, scope_role } = req.body;
-  if (!username || !password) {
-    return res.status(400).json({ error: 'username y password son requeridos.' });
-  }
-  try {
-    const hashedPassword = await bcrypt.hash(password, 10);
-    const tenantVal = (tenant_id === 'NULL' || !tenant_id) ? null : tenant_id;
-    const [result] = await pool.query(
-      'INSERT INTO users (username, email, password, tenant_id, role, status) VALUES (?, ?, ?, ?, ?, ?)',
-      [username, email || null, hashedPassword, tenantVal, role || 'agent', status || 'active']
-    );
-    const userId = result.insertId;
-    if (org_id) {
-      await pool.query(
-        'INSERT INTO user_scopes (user_id, org_id, role, tenant_id) VALUES (?, ?, ?, ?)',
-        [userId, org_id, scope_role || 'STAFF', tenantVal]
-      );
-    }
-    res.json({ success: true, userId, message: 'Usuario creado con éxito.' });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-app.put('/api/superadmin/users/:id', async (req, res) => {
-  const { id } = req.params;
-  const { username, email, role, status, password, tenant_id, org_id, scope_role } = req.body;
-  try {
-    const tenantVal = (tenant_id === 'NULL' || !tenant_id) ? null : tenant_id;
-    if (password) {
-      const hashedPassword = await bcrypt.hash(password, 10);
-      await pool.query(
-        'UPDATE users SET username = ?, email = ?, tenant_id = ?, role = ?, status = ?, password = ? WHERE id = ?',
-        [username, email || null, tenantVal, role || 'agent', status || 'active', hashedPassword, id]
-      );
-    } else {
-      await pool.query(
-        'UPDATE users SET username = ?, email = ?, tenant_id = ?, role = ?, status = ? WHERE id = ?',
-        [username, email || null, tenantVal, role || 'agent', status || 'active', id]
-      );
-    }
-
-    if (org_id !== undefined) {
-      await pool.query('DELETE FROM user_scopes WHERE user_id = ?', [id]);
-      if (org_id) {
-        await pool.query(
-          'INSERT INTO user_scopes (user_id, org_id, role, tenant_id) VALUES (?, ?, ?, ?)',
-          [id, org_id, scope_role || 'STAFF', tenantVal]
-        );
-      }
-    }
-
-    res.json({ success: true, message: 'Usuario actualizado con éxito.' });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-app.delete('/api/superadmin/users/:id', async (req, res) => {
-  const { id } = req.params;
-  try {
-    const [[{ n }]] = await pool.query('SELECT COUNT(*) AS n FROM inventory_transfers WHERE user_id = ?', [id]);
-    if (n > 0) {
-      return res.status(409).json({ error: `No se puede eliminar: el usuario tiene ${n} transferencia(s) de inventario registradas. Desactívalo en su lugar.` });
-    }
-    // Conservar historial de auditoría: solo se desvincula el usuario
-    await pool.query('UPDATE operation_logs SET user_id = NULL WHERE user_id = ?', [id]);
-    await pool.query('UPDATE inventory_transfers SET reverted_by = NULL WHERE reverted_by = ?', [id]);
-    await pool.query('DELETE FROM user_scopes WHERE user_id = ?', [id]);
-    await pool.query('DELETE FROM users WHERE id = ?', [id]);
-    res.json({ success: true, message: 'Usuario eliminado con éxito.' });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-app.put('/api/superadmin/users/:id/scopes', async (req, res) => {
-  const { id } = req.params;
-  const { org_id, role, tenant_id } = req.body;
-  try {
-    await pool.query('DELETE FROM user_scopes WHERE user_id = ?', [id]);
-    if (org_id) {
-      await pool.query(
-        'INSERT INTO user_scopes (user_id, org_id, role, tenant_id) VALUES (?, ?, ?, ?)',
-        [id, org_id, role || 'STAFF', tenant_id]
-      );
-    }
-    res.json({ success: true, message: 'Permisos actualizados con éxito.' });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
+// Administración global de usuarios: módulo por capas (hash de contraseñas como puerto).
+app.use('/api/superadmin/users', buildSuperadminUsersModule({ pool, hasher: { hash: (p) => bcrypt.hash(p, 10) } }));
 
 // --- API LICENCIAS (Superadmin) ---
 app.get('/api/superadmin/licenses', async (req, res) => {
