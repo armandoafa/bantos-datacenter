@@ -13,6 +13,7 @@ import { buildTrustonicModule } from './modules/trustonic/index.js';
 import { buildSettlementsModule } from './modules/settlements/index.js';
 import { buildCatalogImportModule } from './modules/catalogImport/index.js';
 import { buildSuperadminUsersModule } from './modules/superadminUsers/index.js';
+import { buildWebhooksModule } from './modules/webhooks/index.js';
 import { buildPaymentPlansModule } from './modules/paymentPlans/index.js';
 import { buildProductsModule } from './modules/products/index.js';
 import { buildInventoryModule } from './modules/inventory/index.js';
@@ -2458,162 +2459,8 @@ app.post('/api/webview/card-payments/transactions', async (req, res) => {
 });
 
 
-// --- API WEBHOOKS (Dynamicore) ---
-app.post('/api/webhooks/dynamicore', async (req, res) => {
-  console.log('\n🔔 [WEBHOOK] Recepción de Dynamicore');
-  console.log('  📦 Payload recibido:', JSON.stringify(req.body, null, 2));
-  // Dynamicore recomienda responder 200 de inmediato
-  res.status(200).send('OK');
-
-  const data = req.body?.data || req.body?.message?.data;
-  if (!data || !Array.isArray(data)) {
-    return console.log('  ⚠️ Webhook payload sin transacciones.');
-  }
-
-  for (const tx of data) {
-    const dynamicore_tx_id = tx.id; // e.g. trs_...
-    const dynamicore_status = tx.status?.code; // 1 = Approved, 2 = Declined
-    const customer_id = tx.client;
-    const amount = tx.amount;
-    const is_recurrent = tx.operation?.name === 'Cobro recurrente' || tx.extras?.recurring === true;
-    
-    // Obtener tenant_id del customer_id
-    try {
-      let tenant_id = tx.extras?.tenant_id || null;
-      let client_bantos_id = null;
-
-      const [tenantRows] = await pool.query(
-        `SELECT u.tenant_id, u.id AS user_id, u.username
-         FROM webview_customers w
-         JOIN users u ON w.username = u.username
-         WHERE w.customer_id = ? LIMIT 1`,
-        [customer_id]
-      );
-      
-      if (tenantRows.length > 0) {
-        if (!tenant_id) {
-          tenant_id = tenantRows[0].tenant_id;
-        }
-        
-        // Tratar de encontrar al client_id real (upya_id) en Bantos
-        const [clientRows] = await pool.query(
-          'SELECT upya_id FROM client_history WHERE email = (SELECT email FROM webview_customers WHERE customer_id = ?) OR phone = (SELECT phone FROM webview_customers WHERE customer_id = ?) LIMIT 1',
-          [customer_id, customer_id]
-        );
-        if (clientRows.length > 0) {
-           client_bantos_id = clientRows[0].upya_id;
-        }
-      }
-
-      // Buscar contrato activo asociado al cliente
-      let contract_id = null;
-      if (client_bantos_id) {
-        const [contractRows] = await pool.query(
-          `SELECT upya_id, contract_number FROM contract_history 
-           WHERE client_id = ? AND tenant_id = ? AND status != 'SETTLED' 
-           ORDER BY synced_at DESC LIMIT 1`,
-          [client_bantos_id, tenant_id]
-        );
-        if (contractRows.length > 0) {
-          contract_id = contractRows[0].contract_number || contractRows[0].upya_id;
-        }
-      }
-
-      const bantosStatus = dynamicore_status === 1 ? 'PAID' : (dynamicore_status === 2 ? 'FAILED' : 'PENDING');
-      console.log(`  ➡️ TX ${dynamicore_tx_id} | Status: ${bantosStatus} | Tenant: ${tenant_id} | Client: ${client_bantos_id} | Contract: ${contract_id}`);
-
-      const extObj = tx.status?.extras || tx.extras || {};
-      const binInfo = extObj.original_service?.binInformation || {};
-      const card_name = extObj.customer_name || extObj.name || null;
-      const card_last4 = extObj.last4 || extObj.card_last4 || (extObj.first6 ? extObj.first6.slice(-4) : null) || null;
-      const card_exp_date = extObj.exp_date || extObj.expiration || null;
-      const card_type = binInfo.type || extObj.card_type || extObj.type || extObj.brand || null;
-      const issuing_bank = binInfo.bank || extObj.bank || extObj.issuing_bank || extObj.issuer || null;
-
-      // Revisar si la transacción ya existe (pago único)
-      const [payRows] = await pool.query('SELECT id FROM payments WHERE upya_id = ?', [dynamicore_tx_id]);
-      
-      if (payRows.length > 0) {
-        // Actualizar existente
-        await pool.query(
-          `UPDATE payments 
-           SET status = ?, contract_id = COALESCE(contract_id, ?), client_id = COALESCE(client_id, ?),
-               customer_name = COALESCE(customer_name, ?), card_last4 = COALESCE(card_last4, ?),
-               card_exp_date = COALESCE(card_exp_date, ?), card_type = COALESCE(card_type, ?),
-               issuing_bank = COALESCE(issuing_bank, ?) 
-           WHERE upya_id = ?`, 
-          [bantosStatus, contract_id, client_bantos_id, card_name, card_last4, card_exp_date, card_type, issuing_bank, dynamicore_tx_id]
-        );
-        console.log(`  ✅ Pago actualizado: ${dynamicore_tx_id} -> ${bantosStatus}`);
-      } else {
-        // Si no existe, lo insertamos con su estado correspondiente (PAID, PENDING, FAILED)
-        const payId = dynamicore_tx_id;
-        await pool.query(
-          `INSERT INTO payments (
-            upya_id, transaction_id, tenant_id, contract_id, amount, method, status, payment_date,
-            is_recurring, client_id, customer_name, card_last4, card_exp_date, card_type, issuing_bank
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            payId, `TX-${payId}`, tenant_id, contract_id, amount, 'Tarjeta Automática', bantosStatus, new Date(),
-            1, client_bantos_id, card_name, card_last4, card_exp_date, card_type, issuing_bank
-          ]
-        );
-        console.log(`  ✅ Nuevo pago registrado: ${payId} -> ${bantosStatus}`);
-      }
-
-      // Recalcular paid_value del contrato si el pago fue aprobado/completado
-      if (contract_id && bantosStatus === 'PAID') {
-        const [paySum] = await pool.query(
-          `SELECT COALESCE(SUM(amount), 0) as total_paid
-           FROM payments
-           WHERE contract_id IN (?, ?) AND tenant_id = ? AND UPPER(status) IN ${PAID_STATUS_SQL}`,
-          [contract_id, contract_id, tenant_id]
-        );
-        const totalPaid = parseFloat(paySum[0]?.total_paid || 0);
-
-        // Obtener la información de finiquito y descuento del pago
-        const [payInfo] = await pool.query(
-          `SELECT is_settlement, discount_amount FROM payments WHERE upya_id = ? AND tenant_id = ? LIMIT 1`,
-          [dynamicore_tx_id, tenant_id]
-        );
-        const isSettle = payInfo.length > 0 ? payInfo[0].is_settlement : 0;
-        const discountVal = payInfo.length > 0 ? parseFloat(payInfo[0].discount_amount || 0) : 0;
-
-        if (isSettle) {
-          // Si es finiquito, sumamos el descuento al valor pagado acumulado y marcamos como SETTLED
-          const finalPaidValue = totalPaid + discountVal;
-          await pool.query(
-            `UPDATE contract_history 
-             SET status = 'SETTLED', paid_value = ? 
-             WHERE (upya_id = ? OR contract_number = ?) AND tenant_id = ?`,
-            [finalPaidValue, contract_id, contract_id, tenant_id]
-          );
-          console.log(`  🎓 Contrato ${contract_id} FINIQUITADO (SETTLED) vía Webhook. Nuevo paid_value: $${finalPaidValue} (incluye descuento de $${discountVal})`);
-        } else {
-          // Si es abono normal, solo actualizamos el valor pagado
-          await pool.query(
-            `UPDATE contract_history 
-             SET paid_value = ? 
-             WHERE (upya_id = ? OR contract_number = ?) AND tenant_id = ?`,
-            [totalPaid, contract_id, contract_id, tenant_id]
-          );
-          console.log(`  📊 Valor pagado del contrato ${contract_id} actualizado a $${totalPaid}`);
-        }
-      }
-
-      // Notificar en tiempo real a Bantos Insight (SSE)
-      notifyInsightClients({
-        type: 'PAYMENT_UPDATED',
-        txId: dynamicore_tx_id,
-        status: bantosStatus,
-        tenantId: tenant_id,
-        amount: amount
-      });
-    } catch (err) {
-      console.error('  ❌ Error procesando webhook tx:', err);
-    }
-  }
-});
+// --- API WEBHOOKS ---
+// Declarados como módulo por capas más abajo (webhooks).
 
 // --- API SUPER ADMIN (admin.bantos.cloud) ---
 app.post('/api/superadmin/auth', async (req, res) => {
@@ -2736,45 +2583,19 @@ app.get('/api/superadmin/trustonic-inventory/sync-status', (req, res) => {
   res.json(trustonicSyncState);
 });
 
-// Registrar webhooks de Trustonic
-app.post('/api/superadmin/trustonic-inventory/register-webhooks', async (req, res) => {
-  try {
-    const results = await trustonicApi.registerTrustonicWebhook();
-    const ok = results.every(r => r.ok);
-    res.status(ok ? 200 : 502).json({ success: ok, message: ok ? 'Webhooks registrados en Trustonic' : 'Algunos webhooks no se pudieron registrar', results });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
+// Webhooks (Dynamicore y Trustonic) y registro de webhooks en Trustonic: módulo por capas.
+const webhooksModule = buildWebhooksModule({
+  pool, paidStatusSql: PAID_STATUS_SQL, webhookToken: process.env.TRUSTONIC_WEBHOOK_TOKEN,
+  notify: (d) => notifyInsightClients(d),
+  trustonic: {
+    processWebhook: (body) => trustonicApi.processTrustonicWebhook(body),
+    registerWebhooks: () => trustonicApi.registerTrustonicWebhook(),
+    listWebhooks: () => trustonicApi.listTrustonicWebhooks()
   }
 });
-
-app.get('/api/superadmin/trustonic-inventory/webhooks', async (req, res) => {
-  try {
-    res.json(await trustonicApi.listTrustonicWebhooks());
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-// Recibir Webhook de Trustonic
-app.post('/api/webhooks/trustonic', express.json(), async (req, res) => {
-  const expected = process.env.TRUSTONIC_WEBHOOK_TOKEN;
-  if (expected && req.query.token !== expected) {
-    console.warn('⚠️ [WEBHOOK] Trustonic rechazado: token inválido');
-    return res.status(401).send('Unauthorized');
-  }
-  console.log('\n🔔 [WEBHOOK] Recepción de Trustonic');
-  console.log(JSON.stringify(req.body, null, 2));
-  
-  try {
-    // Responder inmediatamente para no bloquear el webhook de Trustonic
-    res.status(200).send('OK');
-    
-    // Procesar de fondo
-    await trustonicApi.processTrustonicWebhook(req.body);
-  } catch (error) {
-    console.error('Error procesando webhook de Trustonic:', error);
-  }
-});
+app.use('/api/webhooks/dynamicore', webhooksModule.dynamicore);
+app.use('/api/webhooks/trustonic', webhooksModule.trustonic);
+app.use('/api/superadmin/trustonic-inventory', webhooksModule.admin);
 
 app.post('/api/superadmin/trustonic-inventory/sync', async (req, res) => {
   try {
