@@ -8,6 +8,7 @@ import pool from './config/db.js';
 import { buildOrgModule } from './modules/org/index.js';
 import { buildClientsModule } from './modules/clients/index.js';
 import { buildContractsModule } from './modules/contracts/index.js';
+import { buildPaymentsModule } from './modules/payments/index.js';
 import { buildPaymentPlansModule } from './modules/paymentPlans/index.js';
 import { buildProductsModule } from './modules/products/index.js';
 import { buildInventoryModule } from './modules/inventory/index.js';
@@ -1865,68 +1866,16 @@ app.post('/api/backoffice/contracts/import-and-sign', upload.single('file'), asy
 // Inventario y transferencias: módulo por capas; la visibilidad por rol se inyecta como puerto.
 app.use('/api/backoffice/inventory', buildInventoryModule({ pool, scopeFilter: (...a) => getScopeFilter(...a) }));
 
-app.get('/api/backoffice/payments', async (req, res) => {
-  const { tenantId, userId, role, orgId, scopeRole, storeId, username } = req.query;
-  try {
-    const scope = await getScopeFilter(tenantId, userId, role, orgId, scopeRole, 'p', storeId, username);
-    const query = `
-      SELECT p.*, c.name as client_name, h.product_name, c.client_number, c.email, h.repayment_frequency, h.repayment_amount, u.contact_name AS creator_name,
-        h.deal_name AS contract_deal_name, h.total_value AS contract_total_value, h.paid_value AS contract_paid_value, h.imei AS contract_imei, h.status AS contract_status, h.next_payment_date AS contract_next_payment_date, h.registration_date AS contract_registration_date
-      FROM payments p
-      LEFT JOIN contract_history h ON (p.contract_id = h.contract_number AND p.tenant_id = h.tenant_id)
-      LEFT JOIN client_history c ON (c.upya_id = COALESCE(p.client_id, h.client_id) AND c.tenant_id = p.tenant_id)
-      LEFT JOIN users u ON p.created_by_user_id = u.id
-      WHERE p.tenant_id = ? AND (${scope.filter})
-      ORDER BY p.payment_date DESC
-    `;
-    const [rows] = await pool.query(query, [tenantId, ...scope.params]);
-    // Número de pago: acumulado pagado hasta este pago (orden cronológico) → cuotas cubiertas tras descontar el enganche
-    try {
-      const [allPays] = await pool.query('SELECT id, contract_id, amount, status, payment_date FROM payments WHERE tenant_id = ? AND contract_id IS NOT NULL ORDER BY payment_date ASC, id ASC', [tenantId]);
-      const [cons] = await pool.query('SELECT contract_number, upfront_payment, repayment_amount, total_value, plan_id, deal_name FROM contract_history WHERE tenant_id = ?', [tenantId]);
-      const [plans] = await pool.query('SELECT upya_id, name, installments_count FROM payment_plans WHERE tenant_id = ?', [tenantId]);
-      const planById = new Map(plans.map(p => [String(p.upya_id), p]));
-      const planByName = new Map(plans.map(p => [normalizePlanName(p.name), p]));
-      const conBy = new Map(cons.map(c => [String(c.contract_number), c]));
-      const cum = new Map(); const numById = new Map();
-      for (const p of allPays) {
-        if (!PAID_STATUSES.includes(String(p.status || '').toUpperCase())) continue;
-        const k = String(p.contract_id);
-        const c = conBy.get(k); if (!c) continue;
-        const total = (cum.get(k) || 0) + Number(p.amount || 0);
-        cum.set(k, total);
-        const amt = Number(c.repayment_amount || 0);
-        if (!amt) continue;
-        numById.set(p.id, Math.max(0, Math.floor((total - Number(c.upfront_payment || 0)) / amt + 1e-9)));
-      }
-      const totalFor = (k) => {
-        const c = conBy.get(String(k)); if (!c) return null;
-        const pl = planById.get(String(c.plan_id)) || planByName.get(normalizePlanName(c.deal_name));
-        let n = Number(pl?.installments_count || 0);
-        const amt = Number(c.repayment_amount || 0);
-        if (!n && amt > 0) n = Math.round((Number(c.total_value || 0) - Number(c.upfront_payment || 0)) / amt);
-        return n || null;
-      };
-      rows.forEach(r => { r.payment_number = numById.has(r.id) ? numById.get(r.id) : null; r.payment_total = totalFor(r.contract_id); });
-    } catch (ne) { console.error('payment numbers:', ne.message); }
-    res.json(rows);
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.get('/api/backoffice/payments/:id/status', async (req, res) => {
-  const { id } = req.params;
-  const { tenantId } = req.query;
-  try {
-    const [rows] = await pool.query(
-      'SELECT status FROM payments WHERE upya_id = ? AND tenant_id = ? LIMIT 1',
-      [id, tenantId]
-    );
-    if (rows.length === 0) {
-      return res.status(404).json({ error: 'Pago no encontrado' });
-    }
-    res.json({ success: true, status: rows[0].status });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
+// Pagos: módulo por capas; proveedores (Trustonic, Upya, billetera) entran como puertos.
+app.use('/api/backoffice/payments', buildPaymentsModule({ pool, rules: {
+  scopeFilter: (...a) => getScopeFilter(...a),
+  normalizePlanName, paidStatuses: PAID_STATUSES,
+  recalcPaid: (tenantId, contractId) => recalcContractPaidValue(pool, tenantId, contractId),
+  refreshNextPayment: (tenantId, contractId) => refreshContractNextPayment(pool, tenantId, contractId),
+  reloadDevice: (args) => applyTrustonicReloadForPayment(args),
+  pushToUpya: (data, tenantId) => pushPaymentToUpya(data, tenantId),
+  ensureWallet: (clientId, tenantId, amount) => ensureClientWallet(clientId, tenantId, amount)
+} }));
 
 // Helper para pushear pagos en tiempo real a Upya
 async function pushPaymentToUpya(paymentData, tenantId) {
@@ -1961,18 +1910,6 @@ async function pushPaymentToUpya(paymentData, tenantId) {
   }
 }
 
-// Aplica la recarga en Trustonic tras un pago aceptado y registra el resultado (éxito o error) en operation_logs
-async function triggerTrustonicForPayment({ tenantId, contract_id, imei, userId, payId }) {
-  try {
-    console.log(`[PAYMENT] Recarga Trustonic: contrato ${contract_id}`);
-    const r = await applyTrustonicReloadForPayment({ tenantId, contract_id, imei });
-    pool.query('INSERT INTO operation_logs (user_id, tenant_id, process_type, process_id, detail, status) VALUES (?, ?, ?, ?, ?, ?)', [userId || null, tenantId, 'TRUSTONIC_RELOAD', payId, JSON.stringify({ contract_id, result: r }), 'SUCCESS']).catch(() => {});
-  } catch (e) {
-    console.error('Error recargando dispositivo en Trustonic durante el pago:', e.message);
-    pool.query('INSERT INTO operation_logs (user_id, tenant_id, process_type, process_id, detail, status) VALUES (?, ?, ?, ?, ?, ?)', [userId || null, tenantId, 'TRUSTONIC_RELOAD', payId, JSON.stringify({ contract_id, error: e.message }), 'ERROR']).catch(() => {});
-  }
-}
-
 // Resuelve IMEI y días de recarga del contrato y aplica Reload en Trustonic. Lanza error si no se puede.
 async function applyTrustonicReloadForPayment({ tenantId, contract_id, imei, serialNumber }) {
   let targetImei = imei || serialNumber;
@@ -1994,90 +1931,6 @@ async function applyTrustonicReloadForPayment({ tenantId, contract_id, imei, ser
   const np = await refreshContractNextPayment(pool, tenantId, contract_id).catch(() => null);
   return trustonicApi.reloadDevice(pool, tenantId, targetImei, days, { targetDate: np?.nextPaymentDate || null });
 }
-
-// Reintenta la recarga en Trustonic para un pago ya registrado (p. ej. si falló la primera vez)
-app.post('/api/backoffice/payments/:id/trustonic-reload', async (req, res) => {
-  try {
-    const { tenantId, imei } = req.body;
-    const [rows] = await pool.query(
-      'SELECT contract_id FROM payments WHERE (upya_id = ? OR transaction_id = ? OR id = ?) AND tenant_id = ? LIMIT 1',
-      [req.params.id, req.params.id, req.params.id, tenantId]
-    );
-    if (rows.length === 0) return res.status(404).json({ error: 'Pago no encontrado' });
-    const result = await applyTrustonicReloadForPayment({ tenantId, contract_id: rows[0].contract_id, imei });
-    res.json({ success: true, ...result });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.post('/api/backoffice/payments', async (req, res) => {
-  try {
-    const { 
-      upya_id, transaction_id, contract_id, amount, method, status, payment_date,
-      account_number, card_holder, is_recurring, recurring_dates, client_id, tenantId, userId, orgId
-    } = req.body;
-    
-    let payId = upya_id || `PAY-${Date.now()}`;
-    let insertId = null;
-
-    if (transaction_id) {
-      const [updateRes] = await pool.query(
-        `UPDATE payments SET 
-          contract_id = ?, amount = ?, method = ?, status = ?, payment_date = ?, 
-          account_number = ?, card_holder = ?, is_recurring = ?, recurring_dates = ?, client_id = ?, org_id = ?
-         WHERE transaction_id = ? AND tenant_id = ?`,
-        [
-          contract_id || null, amount || 0, method || 'Other', status || 'Pending', payment_date || new Date(),
-          account_number || null, card_holder || null, is_recurring || false, 
-          recurring_dates ? JSON.stringify(recurring_dates) : null, client_id || null, orgId || null,
-          transaction_id, tenantId
-        ]
-      );
-      if (updateRes.affectedRows > 0) {
-        payId = transaction_id.replace('TX-', '');
-      }
-    }
-
-    if (!transaction_id || (transaction_id && !payId.includes(transaction_id.replace('TX-', '')))) {
-      const [result] = await pool.query(
-        `INSERT INTO payments (
-          upya_id, transaction_id, tenant_id, contract_id, amount, method, status, payment_date,
-          account_number, card_holder, is_recurring, recurring_dates, client_id, created_by_user_id, org_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          payId, transaction_id || null, tenantId, contract_id || null, 
-          amount || 0, method || 'Other', status || 'Pending', payment_date || new Date(),
-          account_number || null, card_holder || null, is_recurring || false, 
-          recurring_dates ? JSON.stringify(recurring_dates) : null, client_id || null,
-          userId || null, orgId || null
-        ]
-      );
-      insertId = result.insertId;
-    }
-    try { await recalcContractPaidValue(pool, tenantId, contract_id); await refreshContractNextPayment(pool, tenantId, contract_id); } catch (rErr) { console.error('Error recalculando paid_value/próximo pago:', rErr.message); }
-    res.json({ success: true, id: insertId || payId });
-
-    // Log creation
-    try {
-      await pool.query(
-        'INSERT INTO operation_logs (user_id, tenant_id, process_type, process_id, detail, status) VALUES (?, ?, ?, ?, ?, ?)',
-        [userId || null, tenantId, 'PAYMENT_REGISTER', payId, JSON.stringify({ amount, method, status, contract_id }), 'SUCCESS']
-      );
-    } catch(err) { console.error('Error logging payment registration:', err.message); }
-
-    // Si es recurrente, disparamos el flujo de Wallet/SPEI
-    if (is_recurring && client_id) {
-      console.log(`>>> [RECURRING] Triggering wallet/payment flow for client: ${client_id}`);
-      ensureClientWallet(client_id, tenantId, amount);
-    }
-
-    // Real-Time Push to Upya if status is not Pending
-    if (PAID_STATUSES.includes((status || '').toUpperCase())) {
-       pushPaymentToUpya(req.body, tenantId);
-       await triggerTrustonicForPayment({ tenantId, contract_id, imei: req.body.imei || req.body.serialNumber, userId, payId });
-    }
-
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
 
 // Endpoint para cotización de Finiquito Anticipado
 app.get('/api/backoffice/contracts/:id/settlement-quote', async (req, res) => {
@@ -2204,48 +2057,6 @@ app.post('/api/backoffice/contracts/:id/settle', async (req, res) => {
     });
   } catch (e) {
     res.status(500).json({ error: e.message });
-  }
-});
-
-app.put('/api/backoffice/payments/:id', async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { 
-      transaction_id, contract_id, amount, method, status, payment_date,
-      account_number, card_holder, is_recurring, recurring_dates, client_id, tenantId
-    } = req.body;
-
-    // Check if it can be edited
-    const [current] = await pool.query('SELECT status FROM payments WHERE upya_id = ? AND tenant_id = ?', [id, tenantId]);
-    const lockedStatuses = ['ACCEPTED', 'PAID', 'VALIDATED', 'ACEPTADO', 'PAGADO', 'VALIDADO'];
-    if (current.length > 0 && lockedStatuses.includes((current[0].status || '').toUpperCase())) {
-      return res.status(403).json({ error: 'No se puede editar un pago que ya ha sido aceptado o pagado.' });
-    }
-
-    await pool.query(
-      `UPDATE payments SET 
-        transaction_id=?, contract_id=?, amount=?, method=?, status=?, payment_date=?,
-        account_number=?, card_holder=?, is_recurring=?, recurring_dates=?, client_id=?
-      WHERE upya_id = ? AND tenant_id = ?`,
-      [
-        transaction_id || null, contract_id || null, amount || 0, method || 'Other', 
-        status || 'Pending', payment_date || null, account_number || null, card_holder || null, 
-        is_recurring || false, recurring_dates ? JSON.stringify(recurring_dates) : null, 
-        client_id || null, id, tenantId
-      ]
-    );
-    
-    // Real-Time Push to Upya si el pago se actualizó a pagado/validado
-    try { await recalcContractPaidValue(pool, tenantId, contract_id); await refreshContractNextPayment(pool, tenantId, contract_id); } catch (rErr) { console.error('Error recalculando paid_value/próximo pago:', rErr.message); }
-    const newStatus = (status || '').toUpperCase();
-    if (PAID_STATUSES.includes(newStatus)) {
-       pushPaymentToUpya(req.body, tenantId);
-       await triggerTrustonicForPayment({ tenantId, contract_id, imei: req.body.imei, payId: id });
-    }
-
-    res.json({ success: true });
-  } catch (e) { 
-    res.status(500).json({ error: e.message }); 
   }
 });
 
