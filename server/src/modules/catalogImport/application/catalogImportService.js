@@ -10,6 +10,13 @@ export const createCatalogImportService = (repo) => ({
     return { success: true, manufacturer };
   },
 
+  models: (tenantId, manufacturer) => repo.models(tenantId, manufacturer),
+  async addModel(tenantId, manufacturer, model) {
+    if (!tenantId || !manufacturer || !model) throw new AppError('Missing required fields', 400);
+    await repo.addModel(tenantId, manufacturer, model);
+    return { success: true, model };
+  },
+
   async importBatch(tenantId, username, items) {
     if (!tenantId || !Array.isArray(items) || items.length === 0) {
       const e = new AppError('Tenant ID y lista de elementos son requeridos.', 400);

@@ -22,5 +22,7 @@ export const createOperationsRouters = (s) => {
 
   const trustonicLogs = express.Router();
   trustonicLogs.get('/', asyncHandler(async (req, res) => res.json(await s.trustonicLogs(tq(req)))));
-  return { summary, actions, drafts, trustonicLogs };
+  const audit = express.Router();
+  audit.get('/', asyncHandler(async (req, res) => res.json(await s.audit(tq(req), req.query))));
+  return { summary, actions, drafts, trustonicLogs, audit };
 };

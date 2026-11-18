@@ -11,10 +11,14 @@ export const createCatalogImportRouters = (s) => {
   manufacturers.get('/', handle(async (req, res) => res.json(await s.list(scopeOf(req) || req.query.tenantId))));
   manufacturers.post('/', handle(async (req, res) => res.json(await s.addManufacturer(scopeOf(req) || req.query.tenantId, req.body?.manufacturer))));
 
+  const models = express.Router();
+  models.get('/:manufacturer', handle(async (req, res) => res.json(await s.models(scopeOf(req) || req.query.tenantId, req.params.manufacturer))));
+  models.post('/', handle(async (req, res) => res.json(await s.addModel(scopeOf(req) || req.query.tenantId, req.body?.manufacturer, req.body?.model))));
+
   const importBatch = express.Router();
   importBatch.post('/', handle(async (req, res) => {
     const { username, items } = req.body || {};
     res.json(await s.importBatch(scopeOf(req) || req.body?.tenantId, username, items));
   }));
-  return { manufacturers, importBatch };
+  return { manufacturers, models, importBatch };
 };

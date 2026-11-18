@@ -6,6 +6,13 @@ export const createMysqlCatalogImportRepository = (pool) => ({
   async addManufacturer(tenantId, manufacturer) {
     await pool.query('INSERT IGNORE INTO product_manufacturers (tenant_id, manufacturer) VALUES (?, ?)', [tenantId, manufacturer]);
   },
+  async models(tenantId, manufacturer) {
+    const [rows] = await pool.query('SELECT model FROM product_models WHERE tenant_id = ? AND manufacturer = ? ORDER BY model ASC', [tenantId, manufacturer]);
+    return rows.map(r => r.model);
+  },
+  async addModel(tenantId, manufacturer, model) {
+    await pool.query('INSERT IGNORE INTO product_models (tenant_id, manufacturer, model) VALUES (?, ?, ?)', [tenantId, manufacturer, model]);
+  },
   async upsertProduct(tenantId, n) {
     await pool.query(
       `INSERT INTO products (upya_id, tenant_id, name, model, variant, category, reference, is_lockable, manufacturer, is_serialized, description, status, base_value)

@@ -16,6 +16,7 @@ import { buildSuperadminUsersModule } from './modules/superadminUsers/index.js';
 import { buildWebhooksModule } from './modules/webhooks/index.js';
 import { getScopeFilter } from './shared/auth/scopeFilter.js';
 import { buildOperationsModule } from './modules/operations/index.js';
+import { buildLicensesModule } from './modules/licenses/index.js';
 import { buildPaymentPlansModule } from './modules/paymentPlans/index.js';
 import { buildProductsModule } from './modules/products/index.js';
 import { buildInventoryModule } from './modules/inventory/index.js';
@@ -1627,36 +1628,10 @@ app.post('/api/backoffice/contracts/generate-and-sign', async (req, res) => {
   }
 });
 
-app.get('/api/backoffice/models/:manufacturer', async (req, res) => {
-  const { tenantId } = req.query;
-  const { manufacturer } = req.params;
-  try {
-    const [rows] = await pool.query('SELECT model FROM product_models WHERE tenant_id = ? AND manufacturer = ? ORDER BY model ASC', [tenantId, manufacturer]);
-    res.json(rows.map(r => r.model));
-  } catch (error) {
-    console.error('Error fetching models:', error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-app.post('/api/backoffice/models', async (req, res) => {
-  const { tenantId } = req.query;
-  const { manufacturer, model } = req.body;
-  if (!tenantId || !manufacturer || !model) {
-    return res.status(400).json({ error: 'Missing required fields' });
-  }
-  try {
-    await pool.query('INSERT IGNORE INTO product_models (tenant_id, manufacturer, model) VALUES (?, ?, ?)', [tenantId, manufacturer, model]);
-    res.json({ success: true, model });
-  } catch (error) {
-    console.error('Error adding model:', error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
 // Fabricantes e importación masiva de catálogo: módulo por capas.
 const catalogImport = buildCatalogImportModule({ pool });
 app.use('/api/backoffice/manufacturers', catalogImport.manufacturers);
+app.use('/api/backoffice/models', catalogImport.models);
 
 app.get('/api/debug-inventory', async (req, res) => {
   const { tenantId } = req.query;
@@ -1678,25 +1653,7 @@ app.use('/api/backoffice/products/import-batch', catalogImport.importBatch);
 // Catálogo de productos: módulo por capas (import-batch se declara arriba y tiene prioridad).
 app.use('/api/backoffice/products', buildProductsModule({ pool, scopeFilter: (...a) => getScopeFilter(...a) }));
 
-app.get('/api/backoffice/audit', async (req, res) => {
-  const { tenantId, userId, role, scopeOrgId, scopeRole } = req.query;
-  try {
-    const scope = await getScopeFilter(tenantId, userId, role, scopeOrgId, scopeRole, 'u');
-    const [rows] = await pool.query(
-      `SELECT ol.process_id AS ref_contrato, u.username AS cliente, u.email AS email, ol.status AS estado, ol.created_at AS fecha_registro, ol.process_type AS tipo, ol.detail AS detalle 
-       FROM operation_logs ol 
-       LEFT JOIN users u ON (ol.user_id = u.id AND ol.tenant_id = u.tenant_id)
-       WHERE ol.tenant_id = ? AND (${scope.filter})
-       ORDER BY ol.created_at DESC LIMIT 500`, 
-      [tenantId, ...scope.params]
-    );
-    res.json(rows);
-  } catch (e) { 
-    console.error('Audit Error:', e);
-    res.status(500).json({ error: e.message }); 
-  }
-});
-
+app.use('/api/backoffice/audit', operationsModule.audit);
 
 // --- AI SUPPORT AGENT ---
 const SUPPORT_SYSTEM_PROMPT = `
@@ -2320,93 +2277,10 @@ app.use('/api/superadmin/tenants', tenantsModule.superadminRouter);
 // Administración global de usuarios: módulo por capas (hash de contraseñas como puerto).
 app.use('/api/superadmin/users', buildSuperadminUsersModule({ pool, hasher: { hash: (p) => bcrypt.hash(p, 10) } }));
 
-// --- API LICENCIAS (Superadmin) ---
-app.get('/api/superadmin/licenses', async (req, res) => {
-  const { tenant_id } = req.query;
-  try {
-    let query = 'SELECT * FROM licenses';
-    let params = [];
-    if (tenant_id) {
-      query += ' WHERE tenant_id = ?';
-      params.push(tenant_id);
-    }
-    query += ' ORDER BY created_at DESC';
-    const [rows] = await pool.query(query, params);
-    res.json(rows);
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-app.post('/api/superadmin/licenses/generate', async (req, res) => {
-  const { tenant_id, quantity, unit_cost } = req.body;
-  if (!tenant_id || !quantity || quantity <= 0) {
-    return res.status(400).json({ error: 'Faltan datos obligatorios (tenant_id, quantity).' });
-  }
-  try {
-    const qty = parseInt(quantity, 10);
-    const cost = parseFloat(unit_cost) || 0;
-    
-    // Generar N licencias
-    let inserted = 0;
-    for (let i = 0; i < qty; i++) {
-      const license_key = require('crypto').randomUUID();
-      await pool.query(
-        'INSERT INTO licenses (license_key, tenant_id, unit_cost, status) VALUES (?, ?, ?, ?)',
-        [license_key, tenant_id, cost, 'available']
-      );
-      inserted++;
-    }
-    res.json({ success: true, message: `Se generaron ${inserted} licencias exitosamente.` });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-app.put('/api/superadmin/licenses/:id', async (req, res) => {
-  const { id } = req.params;
-  const { status, device_imei } = req.body;
-  try {
-    await pool.query(
-      'UPDATE licenses SET status = COALESCE(?, status), device_imei = COALESCE(?, device_imei) WHERE id = ?',
-      [status, device_imei, id]
-    );
-    res.json({ success: true, message: 'Licencia actualizada.' });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-app.delete('/api/superadmin/licenses/:id', async (req, res) => {
-  const { id } = req.params;
-  try {
-    // Solo permitir borrar si no está activa
-    const [rows] = await pool.query('SELECT status FROM licenses WHERE id = ?', [id]);
-    if (rows.length > 0 && rows[0].status === 'active') {
-      return res.status(400).json({ error: 'No se puede eliminar una licencia activa.' });
-    }
-    await pool.query('DELETE FROM licenses WHERE id = ?', [id]);
-    res.json({ success: true, message: 'Licencia eliminada.' });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-// --- SUPERADMIN TRUSTONIC INVENTORY ---
-let trustonicSyncState = { isSyncing: false, lastSync: null };
-
-app.get('/api/superadmin/trustonic-inventory', async (req, res) => {
-  try {
-    const [rows] = await pool.query('SELECT imei, tenant, service, tac, brand, model, status, DATE_FORMAT(expiration_date, "%Y-%m-%d") as expiration_date FROM trustonic_inventory ORDER BY brand, model');
-    res.json(rows);
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-app.get('/api/superadmin/trustonic-inventory/sync-status', (req, res) => {
-  res.json(trustonicSyncState);
-});
+// Licencias e inventario Trustonic global (superadmin): módulo por capas.
+const licensesModule = buildLicensesModule({ pool, newKey: () => crypto.randomUUID() });
+app.use('/api/superadmin/licenses', licensesModule.licenses);
+app.use('/api/superadmin/trustonic-inventory', licensesModule.trustonicInventory);
 
 // Webhooks (Dynamicore y Trustonic) y registro de webhooks en Trustonic: módulo por capas.
 const webhooksModule = buildWebhooksModule({
@@ -2421,15 +2295,6 @@ const webhooksModule = buildWebhooksModule({
 app.use('/api/webhooks/dynamicore', webhooksModule.dynamicore);
 app.use('/api/webhooks/trustonic', webhooksModule.trustonic);
 app.use('/api/superadmin/trustonic-inventory', webhooksModule.admin);
-
-app.post('/api/superadmin/trustonic-inventory/sync', async (req, res) => {
-  try {
-    trustonicSyncState.isSyncing = false;
-    res.json({ success: true, message: 'La sincronización se realiza automáticamente vía Webhooks.' });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
 
 // --- SSE Real-time Stream for Bantos Insight ---
 const insightSseClients = new Set();

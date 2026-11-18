@@ -46,6 +46,15 @@ export const createMysqlOperationsRepository = (pool) => ({
   async deleteDraft(tenantId, id) {
     await pool.query('DELETE FROM sales_drafts WHERE id = ? AND tenant_id = ?', [id, tenantId]);
   },
+  async audit(tenantId, scope) {
+    const [r] = await pool.query(
+      `SELECT ol.process_id AS ref_contrato, u.username AS cliente, u.email AS email, ol.status AS estado, ol.created_at AS fecha_registro, ol.process_type AS tipo, ol.detail AS detalle 
+       FROM operation_logs ol 
+       LEFT JOIN users u ON (ol.user_id = u.id AND ol.tenant_id = u.tenant_id)
+       WHERE ol.tenant_id = ? AND (${scope.filter})
+       ORDER BY ol.created_at DESC LIMIT 500`, [tenantId, ...scope.params]);
+    return r;
+  },
   async trustonicLogs(tenantId) {
     const [r] = await pool.query(`
       SELECT l.*, d.brand, d.model, d.created_at as registration_date, d.last_connection as last_active

@@ -22,5 +22,9 @@ export const createOperationsService = (repo, { scopeFilter, wallet }) => ({
   },
   async saveDraft(tenantId, d) { await repo.saveDraft(tenantId, d); return { success: true, id: d.id }; },
   async deleteDraft(tenantId, id) { await repo.deleteDraft(tenantId, id); return { success: true }; },
+  async audit(tenantId, q) {
+    const scope = await scopeFilter(tenantId, q.userId, q.role, q.scopeOrgId, q.scopeRole, 'u');
+    return repo.audit(tenantId, scope);
+  },
   trustonicLogs: (tenantId) => repo.trustonicLogs(tenantId)
 });
