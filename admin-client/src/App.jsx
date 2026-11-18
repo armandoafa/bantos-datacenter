@@ -1,12 +1,52 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { 
-  Building2, Users, ShieldCheck, Plus, Search, LogOut, Check, X, Edit2, AlertCircle, RefreshCw, Trash2, ShieldAlert, Key, Smartphone
+  Building2, Users, ShieldCheck, Plus, Search, LogOut, Check, X, Edit2, AlertCircle, RefreshCw, Trash2, ShieldAlert, Key, Smartphone, Eye, EyeOff
 } from 'lucide-react';
 import './App.css';
 
 const API_BASE = 'https://bantos.cloud/datacenter-api';
 const isLocal = window.location.hostname === 'localhost';
 const API = isLocal ? 'http://localhost:4000/api' : API_BASE;
+
+// fetch con Authorization Bearer y renovación automática del token
+const SA_KEY = 'bantos_superadmin_session';
+if (!window.__saFetchPatched) {
+  window.__saFetchPatched = true;
+  const rawFetch = window.fetch.bind(window);
+  window.fetch = async (input, init = {}) => {
+    const url = typeof input === 'string' ? input : input?.url || '';
+    if (!url.startsWith(API) || url.includes('/superadmin/auth') || url.includes('/auth/refresh')) return rawFetch(input, init);
+    const send = (tk) => rawFetch(input, { ...init, headers: { ...(init.headers || {}), ...(tk ? { Authorization: `Bearer ${tk}` } : {}) } });
+    let s = null; try { s = JSON.parse(localStorage.getItem(SA_KEY) || 'null'); } catch (_) {}
+    let res = await send(s?.token);
+    if (res.status === 401 && s?.refreshToken) {
+      try {
+        const r = await rawFetch(`${API}/auth/refresh`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshToken: s.refreshToken }) });
+        if (!r.ok) throw new Error('refresh');
+        const t = await r.json();
+        const ns = { ...s, token: t.token, refreshToken: t.refreshToken };
+        localStorage.setItem(SA_KEY, JSON.stringify(ns));
+        res = await send(ns.token);
+      } catch (_) { localStorage.removeItem(SA_KEY); window.location.reload(); }
+    }
+    return res;
+  };
+}
+
+// Campo de contraseña con botón para mostrar/ocultar
+const PasswordInput = ({ style, ...props }) => {
+  const [show, setShow] = useState(false);
+  return (
+    <div style={{ position: 'relative', width: '100%' }}>
+      <input {...props} type={show ? 'text' : 'password'} style={{ ...style, width: '100%', paddingRight: '2.75rem', boxSizing: 'border-box' }} />
+      <button type="button" onClick={() => setShow(v => !v)} aria-label={show ? 'Ocultar contraseña' : 'Mostrar contraseña'} title={show ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+        style={{ position: 'absolute', right: '0.6rem', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', padding: 4, cursor: 'pointer', color: '#64748b', display: 'flex' }}>
+        {show ? <EyeOff size={18} /> : <Eye size={18} />}
+      </button>
+    </div>
+  );
+};
+
 const LICENSES_PER_PAGE = 20;
 const DEVICES_PER_PAGE = 15;
 
@@ -308,8 +348,9 @@ function App() {
       });
       const data = await res.json();
       if (data.success) {
-        localStorage.setItem('bantos_superadmin_session', JSON.stringify(data.user));
-        setSession(data.user);
+        const u = { ...data.user, token: data.token, refreshToken: data.refreshToken };
+        localStorage.setItem('bantos_superadmin_session', JSON.stringify(u));
+        setSession(u);
       } else {
         setLoginError(data.message || 'Credenciales inválidas');
       }
@@ -501,8 +542,7 @@ function App() {
             </div>
             <div className="form-group">
               <label>Contraseña</label>
-              <input 
-                type="password" 
+              <PasswordInput 
                 placeholder="Ingresa tu contraseña"
                 value={loginData.password}
                 onChange={e => setLoginData({ ...loginData, password: e.target.value })}
@@ -1200,8 +1240,7 @@ function App() {
               </div>
               <div className="form-group">
                 <label>Contraseña API Upya</label>
-                <input 
-                  type="password" 
+                <PasswordInput 
                   value={tenantForm.upya_pass}
                   onChange={e => setTenantForm({ ...tenantForm, upya_pass: e.target.value })}
                 />
@@ -1254,8 +1293,7 @@ function App() {
               </div>
               <div className="form-group">
                 <label>Contraseña {editingUser && '(Dejar vacío para mantener actual)'}</label>
-                <input 
-                  type="password" 
+                <PasswordInput 
                   placeholder={editingUser ? 'Nueva contraseña (opcional)' : 'Ingresa contraseña'}
                   value={userForm.password}
                   onChange={e => setUserForm({ ...userForm, password: e.target.value })}

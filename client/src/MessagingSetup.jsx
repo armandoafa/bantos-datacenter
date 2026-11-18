@@ -3,6 +3,9 @@ import axios from 'axios';
 import { Mail, Plus, X, Edit, Trash2, Image as ImageIcon } from 'lucide-react';
 import { motion } from 'framer-motion';
 
+import i18n from './i18n';
+const t = (k, o) => i18n.t(k, o);
+
 const API = import.meta.env.VITE_API_URL || (window.location.hostname === 'localhost' ? 'http://localhost:4000/api' : '/datacenter-api');
 
 const MODULE_VARIABLES = {
@@ -56,9 +59,9 @@ export default function MessagingSetup({ session }) {
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-8">
         <div>
           <h2 className="text-2xl font-black text-slate-800 tracking-tight flex items-center gap-2">
-            <Mail className="text-blue-600" /> Plantillas de Mensajes
+            <Mail className="text-blue-600" /> {t('Plantillas de Mensajes')}
           </h2>
-          <p className="text-slate-500 text-sm mt-1">Configura las plantillas de mensajes para los distintos módulos</p>
+          <p className="text-slate-500 text-sm mt-1">{t('Configura las plantillas de mensajes para los distintos módulos')}</p>
         </div>
         
         <div className="flex gap-3 w-full md:w-auto">
@@ -67,18 +70,18 @@ export default function MessagingSetup({ session }) {
             onChange={e => setModuleFilter(e.target.value)}
             className="bg-white border-2 border-slate-100 rounded-xl py-3 px-4 font-bold text-slate-700 outline-none w-full md:w-auto appearance-none"
           >
-            <option value="Todos">Todos los Módulos</option>
-            <option value="Ventas">Ventas</option>
-            <option value="Clientes">Clientes</option>
-            <option value="Contratos">Contratos</option>
-            <option value="Pagos">Pagos</option>
+            <option value="Todos">{t('Todos los Módulos')}</option>
+            <option value="Ventas">{t('Ventas')}</option>
+            <option value="Clientes">{t('Clientes')}</option>
+            <option value="Contratos">{t('Contratos')}</option>
+            <option value="Pagos">{t('Pagos')}</option>
           </select>
           
           <button 
             onClick={() => handleOpenModal()} 
             className="bg-blue-600 text-white font-bold px-6 py-3 rounded-xl hover:bg-blue-700 transition-all shadow-lg shadow-blue-600/30 flex items-center gap-2 shrink-0"
           >
-            <Plus size={18} /> Nueva
+            <Plus size={18} /> {t('Nueva')}
           </button>
         </div>
       </div>
@@ -101,7 +104,7 @@ export default function MessagingSetup({ session }) {
             
             {tpl.logo_base64 && (
               <div className="mb-4 h-12 flex items-center justify-start">
-                <img src={tpl.logo_base64} alt="Logo" className="max-h-full max-w-full object-contain" />
+                <img src={tpl.logo_base64} alt={t('Logo')} className="max-h-full max-w-full object-contain" />
               </div>
             )}
             
@@ -116,8 +119,8 @@ export default function MessagingSetup({ session }) {
             <div className="w-16 h-16 bg-slate-50 rounded-2xl flex items-center justify-center text-slate-300 mx-auto mb-4">
               <Mail size={24} />
             </div>
-            <h3 className="text-lg font-bold text-slate-700">No hay plantillas</h3>
-            <p className="text-slate-400 text-sm mt-1">Crea tu primera plantilla de mensaje usando el botón superior.</p>
+            <h3 className="text-lg font-bold text-slate-700">{t('No hay plantillas')}</h3>
+            <p className="text-slate-400 text-sm mt-1">{t('Crea tu primera plantilla de mensaje usando el botón superior.')}</p>
           </div>
         )}
       </div>
@@ -190,8 +193,8 @@ function MessageTemplateModal({ isOpen, onClose, template, session, onSave }) {
           <div className="flex items-center gap-4">
             <div className="w-12 h-12 bg-blue-600 rounded-2xl flex items-center justify-center text-white shadow-lg shadow-blue-600/20"><Mail size={24} /></div>
             <div>
-              <h3 className="text-xl font-black text-slate-900 tracking-tighter">{formData.id ? 'Editar Plantilla' : 'Nueva Plantilla'}</h3>
-              <p className="text-slate-400 text-[12px] font-bold uppercase tracking-widest mt-0.5">{session.company_name || 'Comercio'}</p>
+              <h3 className="text-xl font-black text-slate-900 tracking-tighter">{formData.id ? t('Editar Plantilla') : t('Nueva Plantilla')}</h3>
+              <p className="text-slate-400 text-[12px] font-bold uppercase tracking-widest mt-0.5">{session.company_name || t('Comercio')}</p>
             </div>
           </div>
           <button onClick={onClose} className="p-3 hover:bg-white rounded-2xl transition-all text-slate-400"><X size={20} /></button>
@@ -200,42 +203,42 @@ function MessageTemplateModal({ isOpen, onClose, template, session, onSave }) {
         <div className="p-8 overflow-y-auto space-y-6 flex-1">
           <div className="grid grid-cols-2 gap-6">
             <div className="space-y-1.5">
-              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Módulo</label>
+              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Módulo')}</label>
               <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base appearance-none" 
                 value={formData.module || ''} 
                 onChange={e => setFormData({...formData, module: e.target.value})}
               >
-                <option value="Ventas">Ventas</option>
-                <option value="Clientes">Clientes</option>
-                <option value="Contratos">Contratos</option>
-                <option value="Pagos">Pagos</option>
+                <option value="Ventas">{t('Ventas')}</option>
+                <option value="Clientes">{t('Clientes')}</option>
+                <option value="Contratos">{t('Contratos')}</option>
+                <option value="Pagos">{t('Pagos')}</option>
               </select>
             </div>
             <div className="space-y-1.5">
-              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Tipo de Mensaje</label>
+              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Tipo de Mensaje')}</label>
               <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base appearance-none" 
                 value={formData.message_type || ''} 
                 onChange={e => setFormData({...formData, message_type: e.target.value})}
               >
-                <option value="Bienvenida">Bienvenida</option>
-                <option value="Recordatorio">Recordatorio</option>
-                <option value="Cobro">Cobro</option>
+                <option value="Bienvenida">{t('Bienvenida')}</option>
+                <option value="Recordatorio">{t('Recordatorio')}</option>
+                <option value="Cobro">{t('Cobro')}</option>
               </select>
             </div>
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Logo PNG en Header (Opcional)</label>
+            <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Logo PNG en Header (Opcional)')}</label>
             <div className="flex items-center gap-4">
               <div className="relative overflow-hidden w-full max-w-sm">
                 <input type="file" accept="image/png" onChange={handleLogoUpload} className="absolute inset-0 opacity-0 cursor-pointer w-full h-full" />
                 <div className="bg-slate-50 border-2 border-slate-100 border-dashed rounded-xl py-4 flex items-center justify-center gap-2 text-slate-500 font-bold hover:bg-slate-100 transition-colors">
-                  <ImageIcon size={20} /> Seleccionar Logo .PNG
+                  <ImageIcon size={20} /> {t('Seleccionar Logo .PNG')}
                 </div>
               </div>
               {formData.logo_base64 && (
                 <div className="h-16 flex items-center p-2 border-2 border-slate-100 rounded-xl relative group bg-white">
-                  <img src={formData.logo_base64} alt="Preview" className="max-h-full object-contain" />
+                  <img src={formData.logo_base64} alt={t('Preview')} className="max-h-full object-contain" />
                   <button onClick={() => setFormData({...formData, logo_base64: ''})} className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full p-1 opacity-0 group-hover:opacity-100 transition-opacity"><X size={12} /></button>
                 </div>
               )}
@@ -244,7 +247,7 @@ function MessageTemplateModal({ isOpen, onClose, template, session, onSave }) {
 
           <div className="space-y-1.5">
             <div className="flex justify-between items-end mb-2">
-              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Texto del Mensaje</label>
+              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Texto del Mensaje')}</label>
               <div className="flex gap-2 flex-wrap justify-end">
                 {(MODULE_VARIABLES[formData.module] || []).map(variable => (
                   <button key={variable} onClick={() => insertVariable(variable)} className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold rounded-lg transition-colors">
@@ -258,15 +261,15 @@ function MessageTemplateModal({ isOpen, onClose, template, session, onSave }) {
               className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-4 px-5 font-bold text-slate-700 focus:border-blue-600 outline-none transition-all text-base resize-none" 
               value={formData.message_text || ''} 
               onChange={e => setFormData({...formData, message_text: e.target.value})}
-              placeholder="Escribe el mensaje aquí..."
+              placeholder={t('Escribe el mensaje aquí...')}
             />
           </div>
         </div>
         
         <div className="p-6 border-t border-slate-100 bg-slate-50/50 flex justify-end gap-3">
-          <button onClick={onClose} className="px-6 py-3 rounded-xl font-bold text-slate-500 hover:bg-slate-100 transition-all">Cancelar</button>
+          <button onClick={onClose} className="px-6 py-3 rounded-xl font-bold text-slate-500 hover:bg-slate-100 transition-all">{t('Cancelar')}</button>
           <button onClick={handleSubmit} disabled={loading} className="px-8 py-3 bg-blue-600 text-white font-bold rounded-xl hover:bg-blue-700 shadow-lg shadow-blue-600/30 transition-all disabled:opacity-50">
-            {loading ? 'Guardando...' : 'Guardar Plantilla'}
+            {loading ? t('Guardando...') : t('Guardar Plantilla')}
           </button>
         </div>
       </motion.div>

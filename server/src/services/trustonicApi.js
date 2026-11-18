@@ -337,7 +337,7 @@ export async function activateDevice(pool, tenantId, imei, fallbackService = 'Po
     let apiMessage = '';
     try {
         // POST /service/activate (PDF 3.1)
-        const response = await clientForTenant(pool, tenantId).service.activate([imei], {
+        const response = await (await clientForTenant(pool, tenantId)).service.activate([imei], {
             serviceName: 'deviceFinancing',
             paymentMethod: prepaid ? 'prepaid' : 'postpaid',
             ...(prepaid ? { reloadDays: 15 } : {})
@@ -361,6 +361,73 @@ export async function activateDevice(pool, tenantId, imei, fallbackService = 'Po
         [imei, tenantId || 'c-romel', apiSuccess ? 'Listo para su uso' : 'Error', `Servicio ${serviceType}. ${apiMessage}`]
     );
     return { success: apiSuccess, imei, service: serviceType, status: apiSuccess ? 'Listo para su uso' : (deviceInfo?.status || null), apiSuccess, message: apiMessage };
+}
+
+// Valida y normaliza un dispositivo a enrolar (PDF 2.1). Lanza Error con mensaje claro.
+export function buildEnrollDevice(d = {}) {
+    const idType = d.idType === 'serialNo' ? 'serialNo' : 'imei';
+    const uid = String(d.deviceUid || '').trim();
+    if (!uid) throw new Error('El identificador del dispositivo es requerido');
+    if (idType === 'imei' && !/^\d{14,16}$/.test(uid)) throw new Error(`IMEI inválido (${uid}): debe tener de 14 a 16 dígitos`);
+    const deviceType = d.deviceType === 'tablet' ? 'tablet' : 'smartphone';
+    const out = { deviceUid: uid, idType, deviceType };
+    const imei2 = String(d.imei2 || '').trim();
+    if (imei2) {
+        if (/[<>|~`^\\=]/.test(imei2)) throw new Error('IMEI 2 contiene caracteres no permitidos');
+        out.additionalInfo = { imei2 };
+    }
+    if (d.service === 'financing') {
+        const paymentMethod = d.paymentMethod === 'prepaid' ? 'prepaid' : 'postpaid';
+        out.serviceList = [{ serviceName: 'deviceFinancing', paymentMethod }];
+        if (paymentMethod === 'prepaid') {
+            const rt = Number(d.reloadTime);
+            if (!Number.isInteger(rt) || rt < 1 || rt > 1095) throw new Error('Para prepago, reloadTime debe ser un entero entre 1 y 1095');
+            const unit = d.reloadTimeUnit || 'day';
+            if (!['hour', 'day', 'week', 'month', 'year'].includes(unit)) throw new Error('Unidad de recarga inválida');
+            out.reloadTime = rt;
+            out.reloadTimeUnit = unit;
+        } else if (d.reloadTime) {
+            throw new Error('reloadTime solo aplica a prepago');
+        }
+    } else if (d.reloadTime) {
+        throw new Error('reloadTime solo aplica a financiamiento prepago');
+    }
+    return out;
+}
+
+export async function enrollDevices(pool, tenantId, devices, actor = null) {
+    if (!Array.isArray(devices) || !devices.length) throw new Error('No hay dispositivos para enrolar');
+    const built = devices.map((d) => ({ src: d, body: buildEnrollDevice(d) }));
+    const tc = await clientForTenant(pool, tenantId);
+    const resp = await tc.inventory.upload(built.map((b) => b.body));
+    const results = (resp?.deviceList || []).map((x) => ({
+        deviceUid: x.deviceUid, uploadStatus: x.uploadStatus, serviceName: x.serviceName,
+        serviceStatus: x.serviceStatus, resultCode: x.resultCode || null, resultMessage: x.resultMessage || null
+    }));
+    for (const b of built) {
+        const uid = b.body.deviceUid;
+        const r = results.find((x) => x.deviceUid === uid);
+        const failed = r && (r.uploadStatus === 'FAILED' || (r.resultCode && r.resultCode !== 'REQUEST_SUCCESS'));
+        const svc = b.body.serviceList ? (b.body.serviceList[0].paymentMethod === 'prepaid' ? 'Prepago' : 'Pospago') : 'Inventario';
+        if (!failed) {
+            await pool.query(
+                `INSERT INTO trustonic_devices (imei1, tenant_id, imei2, service, status, brand, model, last_change, created_at)
+                 VALUES (?, ?, ?, ?, 'Listo para su uso', ?, ?, NOW(), NOW())
+                 ON DUPLICATE KEY UPDATE service = VALUES(service), status = VALUES(status), last_change = NOW()`,
+                [uid, tenantId, b.body.additionalInfo?.imei2 || null, svc, b.src.brand || null, b.src.model || null]
+            );
+        }
+        await pool.query(
+            `INSERT INTO trustonic_logs (imei1, tenant_id, operation_date, operation_type, status, comment) VALUES (?, ?, NOW(), 'Enrolamiento', ?, ?)`,
+            [uid, tenantId, failed ? 'Error' : 'Listo para su uso', `${failed ? `${r.resultCode}: ${r.resultMessage || ''}` : `uploadId ${resp?.uploadId || ''}`} | Servicio ${svc} | por ${actor || '-'}`]
+        );
+    }
+    return { uploadId: resp?.uploadId || null, uploadStatus: resp?.uploadStatus || null, validDeviceCount: resp?.validDeviceCount, invalidDeviceCount: resp?.invalidDeviceCount, results };
+}
+
+export async function enrollStatus(pool, tenantId, uploadId) {
+    const tc = await clientForTenant(pool, tenantId);
+    return tc.inventory.uploadStatus(uploadId);
 }
 
 // Convierte la frecuencia de pago del contrato (número o texto) a días de recarga. Default: 15 (quincenal).
@@ -450,7 +517,7 @@ export async function reloadDevice(pool, tenantId, imei, reloadDays = 15, { targ
 export async function lockDevice(pool, tenantId, imei, message = 'Dispositivo bloqueado por falta de pago') {
     console.log(`[Trustonic API] Bloqueo IMEI: ${imei}`);
     // POST /device/lock (PDF 4.2). Si falla se propaga: no se marca como bloqueado localmente algo que no ocurrió.
-    assertApiOk(await clientForTenant(pool, tenantId).device.lock([imei], message, 'Pago pendiente'), imei);
+    assertApiOk(await (await clientForTenant(pool, tenantId)).device.lock([imei], message, 'Pago pendiente'), imei);
     await pool.query(`UPDATE trustonic_devices SET status = 'Bloqueado', last_change = NOW() WHERE imei1 = ? OR imei2 = ?`, [imei, imei]);
     await pool.query(
         `INSERT INTO trustonic_logs (imei1, tenant_id, operation_date, operation_type, status, comment) VALUES (?, ?, NOW(), 'Bloqueo', 'Bloqueado', ?)`,
@@ -464,7 +531,7 @@ export async function unlockDevice(pool, tenantId, imei) {
     const local = await getDeviceServiceType(pool, tenantId, imei);
     const prepaid = /pre/i.test(String(local?.service || ''));
     // POST /device/unlock (PDF 4.3): en prepago nextDue/validityDays es obligatorio
-    assertApiOk(await clientForTenant(pool, tenantId).device.unlock([imei], prepaid ? { validityDays: 15 } : {}), imei);
+    assertApiOk(await (await clientForTenant(pool, tenantId)).device.unlock([imei], prepaid ? { validityDays: 15 } : {}), imei);
     await pool.query(`UPDATE trustonic_devices SET status = 'Listo para su uso', last_change = NOW() WHERE imei1 = ? OR imei2 = ?`, [imei, imei]);
     await pool.query(
         `INSERT INTO trustonic_logs (imei1, tenant_id, operation_date, operation_type, status, comment) VALUES (?, ?, NOW(), 'Desbloqueo', 'Listo para su uso', 'Desbloqueado tras pago')`,
@@ -475,34 +542,34 @@ export async function unlockDevice(pool, tenantId, imei) {
 
 export async function deactivateDevice(pool, tenantId, imei, reason = 'other') {
     // DELETE /service (PDF 3.2)
-    assertApiOk(await clientForTenant(pool, tenantId).service.deactivate([imei], { deactivateReason: reason }), imei);
+    assertApiOk(await (await clientForTenant(pool, tenantId)).service.deactivate([imei], { deactivateReason: reason }), imei);
     await pool.query(`UPDATE trustonic_devices SET status = 'Inactivo', last_change = NOW() WHERE imei1 = ? OR imei2 = ?`, [imei, imei]);
     return { success: true, imei, status: 'Inactivo' };
 }
 
 export async function archiveDevice(pool, tenantId, imei) {
     // POST /device/archive (PDF 4.6)
-    assertApiOk(await clientForTenant(pool, tenantId).device.archive([imei]), imei);
+    assertApiOk(await (await clientForTenant(pool, tenantId)).device.archive([imei]), imei);
     await pool.query(`UPDATE trustonic_devices SET status = 'Inactivo', last_change = NOW() WHERE imei1 = ? OR imei2 = ?`, [imei, imei]);
     return { success: true, imei, status: 'Inactivo' };
 }
 
 export async function releaseDevice(pool, tenantId, imei, reason = 'Liberación por fin de contrato') {
     // PUT /device/release (PDF 4.5). Irreversible: el dispositivo no puede volver a enrolarse.
-    assertApiOk(await clientForTenant(pool, tenantId).device.release([imei], reason), imei);
+    assertApiOk(await (await clientForTenant(pool, tenantId)).device.release([imei], reason), imei);
     await pool.query(`UPDATE trustonic_devices SET status = 'Liberado', last_change = NOW() WHERE imei1 = ? OR imei2 = ?`, [imei, imei]);
     return { success: true, imei, status: 'Liberado' };
 }
 
 export async function notifyDevice(pool, tenantId, imei, title, message, type = 'HEADSUP') {
     // POST /device/notify (PDF 4.1). notificationType: headsup | fullscreen
-    const resp = assertApiOk(await clientForTenant(pool, tenantId).device.message([imei], title, message, /full/i.test(type) ? 'fullscreen' : 'headsup'), imei);
+    const resp = assertApiOk(await (await clientForTenant(pool, tenantId)).device.message([imei], title, message, /full/i.test(type) ? 'fullscreen' : 'headsup'), imei);
     return { success: true, imei, message: 'Notificación enviada', response: resp };
 }
 
 export async function pinUnlockDevice(pool, tenantId, imei) {
     // POST /device/pinunlock (PDF 4.4)
-    const resp = assertApiOk(await clientForTenant(pool, tenantId).device.pinUnlock([imei]), imei);
+    const resp = assertApiOk(await (await clientForTenant(pool, tenantId)).device.pinUnlock([imei]), imei);
     return { success: true, imei, message: 'PIN Unlock solicitado', pin: resp?.pinUnlockResponseList?.[0]?.challengePin || null };
 }
 

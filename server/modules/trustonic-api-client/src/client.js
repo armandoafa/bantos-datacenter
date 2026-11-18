@@ -2,6 +2,7 @@ import axios from 'axios';
 import DeviceEndpoints from './endpoints/device.js';
 import ServiceEndpoints from './endpoints/service.js';
 import QueryEndpoints from './endpoints/query.js';
+import InventoryEndpoints from './endpoints/inventory.js';
 
 export class TrustonicClient {
   constructor(apiKey, tenantId = process.env.TRUSTONIC_TENANT_ID || null) {
@@ -22,6 +23,7 @@ export class TrustonicClient {
     this.device = new DeviceEndpoints(this);
     this.service = new ServiceEndpoints(this);
     this.query = new QueryEndpoints(this);
+    this.inventory = new InventoryEndpoints(this);
   }
 
   // Cliente que opera sobre otro tenant (header tenantId). Comparte API key y token.

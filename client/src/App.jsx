@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import SignaturePad from 'signature_pad';
+import { useTranslation } from 'react-i18next';
+import { setLanguage } from './i18n';
 import {
   LayoutDashboard, Users, FileText, Box, Clock, CreditCard,
   Tag, Mail, Smartphone, Settings2, ShieldCheck, Search,
@@ -16,6 +18,9 @@ import SupportAgent from './SupportAgent';
 import MessagingSetup from './MessagingSetup';
 import ConfigSetup from './ConfigSetup';
 import { generateContractHTML, generateVoucherHTML } from './utils/pdf-templates.js';
+
+import i18n from './i18n';
+const t = (k, o) => i18n.t(k, o);
 
 if (typeof window !== 'undefined') {
   if (window.location.search.includes('3ds=done')) {
@@ -60,9 +65,9 @@ class ViewErrorBoundary extends React.Component {
     if (this.state.hasError) {
       return (
         <div className="p-8 bg-red-50 border border-red-100 rounded-3xl text-red-600 space-y-3 text-center my-6">
-          <h3 className="text-lg font-bold">Ocurrió un error al cargar este módulo</h3>
+          <h3 className="text-lg font-bold">{t('Ocurrió un error al cargar este módulo')}</h3>
           <p className="text-xs font-mono bg-white p-3 rounded-xl border border-red-200">{String(this.state.error)}</p>
-          <button onClick={() => this.setState({ hasError: false })} className="px-6 py-2.5 bg-red-600 text-white rounded-xl text-xs font-bold uppercase tracking-wider shadow-md hover:bg-red-700">Reintentar</button>
+          <button onClick={() => this.setState({ hasError: false })} className="px-6 py-2.5 bg-red-600 text-white rounded-xl text-xs font-bold uppercase tracking-wider shadow-md hover:bg-red-700">{t('Reintentar')}</button>
         </div>
       );
     }
@@ -100,11 +105,11 @@ const Table = ({ cols, rows, render, renderMobile, renderDetail, isExpanded, onT
       <div className="overflow-x-auto">
         <table className="w-full text-left text-[15px] font-bold text-slate-800 whitespace-nowrap min-w-max">
           <thead className="bg-slate-50 border-b border-slate-100 text-[12px] font-black uppercase tracking-widest text-slate-400">
-            <tr>{cols.map(c => <th key={c} className="px-8 py-6">{c}</th>)}</tr>
+            <tr>{cols.map(c => <th key={c} className="px-8 py-6">{t(c)}</th>)}</tr>
           </thead>
           <tbody>
             {rows.length === 0
-              ? <tr><td colSpan={cols.length} className="px-8 py-16 text-center text-slate-300 font-black uppercase tracking-widest text-[12px]">Sin datos — Ejecuta la Sincronización</td></tr>
+              ? <tr><td colSpan={cols.length} className="px-8 py-16 text-center text-slate-300 font-black uppercase tracking-widest text-[12px]">{t('Sin datos — Ejecuta la Sincronización')}</td></tr>
               : rows.map((row, i) => {
                   const open = renderDetail && isExpanded && isExpanded(row);
                   return (
@@ -129,7 +134,7 @@ const Table = ({ cols, rows, render, renderMobile, renderDetail, isExpanded, onT
     {renderMobile && (
       <div className="md:hidden space-y-4 pb-8">
         {rows.length === 0
-          ? <div className="p-5 md:p-8 text-center bg-white rounded-2xl border border-slate-100 text-slate-300 font-black uppercase tracking-widest text-[12px]">Sin datos</div>
+          ? <div className="p-5 md:p-8 text-center bg-white rounded-2xl border border-slate-100 text-slate-300 font-black uppercase tracking-widest text-[12px]">{t('Sin datos')}</div>
           : rows.map((row, i) => <div key={i}>{renderMobile(row)}</div>)
         }
       </div>
@@ -303,8 +308,38 @@ const getCatalogHistory = (key, initialItems = []) => {
 };
 
 // --- MODAL DE PRODUCTO ---
-const ProductModal = ({ isOpen, onClose, product, onSave, session, inventory = [], products = [], users = [], structure = [], onAddInventory, onEditInventory, refreshData, activeScope }) => {
+const ProductModal = ({ isOpen, onClose, product, onSave, session, inventory = [], products = [], users = [], structure = [], onAddInventory, onEditInventory, refreshData, activeScope, trustonicDevices = [] }) => {
   const [activeTab, setActiveTab] = useState('general');
+  const isAdminUser = ['admin', 'superadmin'].includes(String(session?.role || '').toLowerCase());
+  const emptyEnroll = { on: false, idType: 'imei', deviceType: 'smartphone', imei2: '', service: 'financing', paymentMethod: 'prepaid', reloadTime: 15, reloadTimeUnit: 'day' };
+  const [enroll, setEnroll] = useState(emptyEnroll);
+  const [enrollMsg, setEnrollMsg] = useState('');
+  const trustonicStatusOf = (sn) => {
+    const d = trustonicDevices.find(t => t.imei1 === sn || t.imei2 === sn);
+    if (!d) return { label: t('No enrolado'), cls: 'bg-slate-100 text-slate-500', enrolled: false };
+    const st = String(d.status || '').toLowerCase();
+    const cls = /bloq|lock/.test(st) ? 'bg-red-50 text-red-600' : /activ|listo|active|ready/.test(st) ? 'bg-emerald-50 text-emerald-600' : 'bg-blue-50 text-blue-600';
+    return { label: d.status || 'En inventario', cls, enrolled: true };
+  };
+  const validateEnroll = (imei) => {
+    if (!enroll.on) return '';
+    if (enroll.idType === 'imei' && !/^\d{14,16}$/.test(imei)) return 'Para enrolar, el IMEI debe tener de 14 a 16 dígitos numéricos';
+    if (enroll.imei2 && /[<>|~`^\\=]/.test(enroll.imei2)) return 'IMEI 2 contiene caracteres no permitidos';
+    if (enroll.service === 'financing' && enroll.paymentMethod === 'prepaid') {
+      const n = Number(enroll.reloadTime);
+      if (!Number.isInteger(n) || n < 1 || n > 1095) return 'El tiempo de recarga debe ser un entero entre 1 y 1095';
+    }
+    return '';
+  };
+  const doEnroll = async (imei, brand, model) => {
+    const body = { tenantId: session.tenantId, devices: [{ deviceUid: imei, idType: enroll.idType, deviceType: enroll.deviceType, imei2: enroll.imei2 || undefined, brand, model, service: enroll.service, ...(enroll.service === 'financing' ? { paymentMethod: enroll.paymentMethod, ...(enroll.paymentMethod === 'prepaid' ? { reloadTime: Number(enroll.reloadTime), reloadTimeUnit: enroll.reloadTimeUnit } : {}) } : {}) }] };
+    try {
+      const r = await axios.post(`${API}/backoffice/trustonic/enroll`, body, { headers: { 'X-Actor-Username': session?.username || '' } });
+      const d = r.data?.results?.[0];
+      if (d && (d.uploadStatus === 'FAILED' || d.resultCode)) throw new Error(`${d.resultCode || 'Rechazado'}: ${d.resultMessage || ''}`);
+      return r.data;
+    } catch (e) { throw new Error(e.response?.data?.error || e.message); }
+  };
   const [isAddImeiOpen, setIsAddImeiOpen] = useState(false);
   const [isAssignOpen, setIsAssignOpen] = useState(false);
   const [assignSellerId, setAssignSellerId] = useState('');
@@ -471,62 +506,62 @@ const ProductModal = ({ isOpen, onClose, product, onSave, session, inventory = [
           <div className="flex items-center gap-4">
             <div className="w-12 h-12 bg-blue-600 rounded-2xl flex items-center justify-center text-white shadow-lg shadow-blue-600/20"><Package size={24} /></div>
             <div>
-              <h3 className="text-xl font-black text-slate-900 tracking-tighter">{product ? 'Editar Producto' : 'Nuevo Producto'}</h3>
-              <p className="text-slate-400 text-[12px] font-bold uppercase tracking-widest mt-0.5">Gestión de Catálogo Maestro</p>
+              <h3 className="text-xl font-black text-slate-900 tracking-tighter">{product ? t('Editar Producto') : t('Nuevo Producto')}</h3>
+              <p className="text-slate-400 text-[12px] font-bold uppercase tracking-widest mt-0.5">{t('Gestión de Catálogo Maestro')}</p>
             </div>
           </div>
           <button onClick={onClose} className="p-3 hover:bg-white rounded-2xl transition-all text-slate-400"><LogOut size={20} /></button>
         </div>
         <div className="flex border-b border-slate-100 bg-white px-8">
-          <button onClick={() => setActiveTab('general')} className={`py-4 px-6 font-bold text-sm tracking-wide border-b-2 transition-colors ${activeTab === 'general' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-400 hover:text-slate-600'}`}>Configuración Comercial</button>
-          <button onClick={() => setActiveTab('inventory')} className={`py-4 px-6 font-bold text-sm tracking-wide border-b-2 transition-colors ${activeTab === 'inventory' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-400 hover:text-slate-600'}`}>Stock (Dispositivos)</button>
+          <button onClick={() => setActiveTab('general')} className={`py-4 px-6 font-bold text-sm tracking-wide border-b-2 transition-colors ${activeTab === 'general' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-400 hover:text-slate-600'}`}>{t('Configuración Comercial')}</button>
+          <button onClick={() => setActiveTab('inventory')} className={`py-4 px-6 font-bold text-sm tracking-wide border-b-2 transition-colors ${activeTab === 'inventory' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-400 hover:text-slate-600'}`}>{t('Stock (Dispositivos)')}</button>
         </div>
         <div className="p-8 overflow-y-auto flex-1 max-h-[60vh]">
           {activeTab === 'general' ? (
             <div className="grid grid-cols-1 md:grid-cols-5 gap-4 md:gap-5 items-start">
               <div className="col-span-1 md:col-span-3 flex flex-col gap-4">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-4">
-                  <div className="col-span-1 md:col-span-2"><p className="text-[12px] font-black text-blue-600 uppercase tracking-[0.2em] mb-1">Información Técnica</p></div>
-                  <ProductInput label="Nombre del Producto (*)" value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} />
-                  <ProductInput label="Referencia" value={formData.productReference} readOnly />
-                  <SelectableOrCustomInput label="Fabricante / Marca" value={formData.manufacturer} options={existingManufacturers} onChange={e => setFormData({...formData, manufacturer: e.target.value})} onAddOption={handleAddCustomManufacturer} />
-                  <SelectableOrCustomInput label="Modelo" value={formData.model} options={existingModels} onChange={e => setFormData({...formData, model: e.target.value})} onAddOption={handleAddCustomModel} />
-                  <SelectableOrCustomInput label="Variante (Especificaciones)" value={formData.variant} options={existingVariants} onChange={e => setFormData({...formData, variant: e.target.value})} onAddOption={(val) => setFormData({...formData, variant: val})} />
+                  <div className="col-span-1 md:col-span-2"><p className="text-[12px] font-black text-blue-600 uppercase tracking-[0.2em] mb-1">{t('Información Técnica')}</p></div>
+                  <ProductInput label={t('Nombre del Producto (*)')} value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} />
+                  <ProductInput label={t('Referencia')} value={formData.productReference} readOnly />
+                  <SelectableOrCustomInput label={t('Fabricante / Marca')} value={formData.manufacturer} options={existingManufacturers} onChange={e => setFormData({...formData, manufacturer: e.target.value})} onAddOption={handleAddCustomManufacturer} />
+                  <SelectableOrCustomInput label={t('Modelo')} value={formData.model} options={existingModels} onChange={e => setFormData({...formData, model: e.target.value})} onAddOption={handleAddCustomModel} />
+                  <SelectableOrCustomInput label={t('Variante (Especificaciones)')} value={formData.variant} options={existingVariants} onChange={e => setFormData({...formData, variant: e.target.value})} onAddOption={(val) => setFormData({...formData, variant: val})} />
 
                   <div className="space-y-1.5">
-                    <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Categoría</label>
+                    <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Categoría')}</label>
                     <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base appearance-none" value={formData.category} onChange={e => setFormData({...formData, category: e.target.value})}>
-                      <option value="Smartphone">Smartphone</option>
-                      <option value="Tablet">Tablet</option>
+                      <option value="Smartphone">{t('Smartphone')}</option>
+                      <option value="Tablet">{t('Tablet')}</option>
                     </select>
                   </div>
                   <div className="space-y-1.5">
-                    <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Estatus del Producto</label>
+                    <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Estatus del Producto')}</label>
                     <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base appearance-none" value={formData.is_serialized ? 'true' : 'false'} onChange={e => setFormData({...formData, is_serialized: e.target.value === 'true'})}>
-                      <option value="true">Serializado</option>
-                      <option value="false">No serializado</option>
+                      <option value="true">{t('Serializado')}</option>
+                      <option value="false">{t('No serializado')}</option>
                     </select>
                   </div>
                 </div>
                 
                 <div className="space-y-1.5 mt-2">
-                  <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Descripción Detallada</label>
+                  <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Descripción Detallada')}</label>
                   <textarea rows={3} className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl py-4 px-6 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all resize-none text-base" value={formData.description} onChange={e => setFormData({...formData, description: e.target.value})} />
                 </div>
               </div>
 
               <div className="col-span-1 md:col-span-2 space-y-5">
-                <div><p className="text-[12px] font-black text-emerald-600 uppercase tracking-[0.2em] mb-3">Configuración & Comercial</p></div>
+                <div><p className="text-[12px] font-black text-emerald-600 uppercase tracking-[0.2em] mb-3">{t('Configuración & Comercial')}</p></div>
                 <div className="bg-slate-50 p-6 rounded-[32px] space-y-5 border border-slate-100">
-                  <ProductInput label="Precio Base ($)" value={formData.base_value} onChange={e => handleNumericInput('base_value', e.target.value)} />
-                  <ProductInput label="Tasa IVA (%)" value={formData.vat_rate} onChange={e => handleNumericInput('vat_rate', e.target.value)} />
+                  <ProductInput label={t('Precio Base ($)')} value={formData.base_value} onChange={e => handleNumericInput('base_value', e.target.value)} />
+                  <ProductInput label={t('Tasa IVA (%)')} value={formData.vat_rate} onChange={e => handleNumericInput('vat_rate', e.target.value)} />
                   <div className="space-y-1.5">
-                    <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Foto del dispositivo</label>
+                    <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Foto del dispositivo')}</label>
                     <div className="flex gap-2">
                       <input type="text" className="flex-1 min-w-0 bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.picture_url || ''} onChange={e => setFormData({...formData, picture_url: e.target.value})} />
                       <label className="bg-blue-600 text-white rounded-xl px-5 flex items-center justify-center gap-2 cursor-pointer hover:bg-blue-700 transition-all font-bold text-sm whitespace-nowrap shrink-0">
                         <Upload size={18} />
-                        Subir Foto
+                        {t('Subir Foto')}
                         <input type="file" className="hidden" accept="image/*" onChange={handleImageUpload} />
                       </label>
                     </div>
@@ -534,7 +569,7 @@ const ProductModal = ({ isOpen, onClose, product, onSave, session, inventory = [
                   {formData.picture_url && (
                     <div className="mt-4 flex justify-center">
                       <div className="bg-white p-3 rounded-2xl shadow-sm border border-slate-200 inline-block">
-                        <img src={formData.picture_url} alt="Vista previa" className="max-h-48 rounded-xl object-contain" />
+                        <img src={formData.picture_url} alt={t('Vista previa')} className="max-h-48 rounded-xl object-contain" />
                       </div>
                     </div>
                   )}
@@ -555,22 +590,32 @@ const ProductModal = ({ isOpen, onClose, product, onSave, session, inventory = [
 
                   <div className="flex justify-between items-center mb-6">
                     <div>
-                      <h4 className="font-black text-slate-800 text-lg">Dispositivos en Inventario</h4>
-                      <p className="text-slate-500 text-sm">{matchedInventory.length} unidades en stock</p>
+                      <h4 className="font-black text-slate-800 text-lg">{t('Dispositivos en Inventario')}</h4>
+                      <p className="text-slate-500 text-sm">{matchedInventory.length} {t('unidades en stock')}</p>
                     </div>
-                    <button onClick={() => { setEditingInventoryItem(null); setNewImei(''); setNewVariant(formData.variant || ''); setImeiError(''); setIsAddImeiOpen(true); setIsAssignOpen(false); }} className="px-5 py-2.5 bg-blue-600 text-white font-bold text-sm rounded-xl hover:bg-blue-700 shadow-md transition-all flex items-center gap-2">
-                      <Plus size={16}/> Agregar IMEI
+                    <button onClick={() => { setEditingInventoryItem(null); setNewImei(''); setNewVariant(formData.variant || ''); setImeiError(''); setEnrollMsg(''); setEnroll(emptyEnroll); setIsAddImeiOpen(true); setIsAssignOpen(false); }} className="px-5 py-2.5 bg-blue-600 text-white font-bold text-sm rounded-xl hover:bg-blue-700 shadow-md transition-all flex items-center gap-2">
+                      <Plus size={16}/> {t('Agregar IMEI')}
                     </button>
                   </div>
-                  <Table cols={['IMEI', 'Modelo Real', 'Asignado a', 'Acciones']} rows={matchedInventory} 
+                  <Table cols={['IMEI', 'Modelo Real', 'Trustonic', 'Asignado a', 'Acciones']} rows={matchedInventory} 
                     render={a => (
                       <>
                         <td className="px-6 py-4 font-mono text-sm font-bold text-slate-800">{a.serial_number}</td>
                         <td className="px-6 py-4 text-xs text-slate-500">{`${formData.manufacturer || ''} ${formData.model || ''} ${a.variant || formData.variant || ''}`.replace(/\s+/g, ' ').trim().toUpperCase()}</td>
+                        <td className="px-6 py-4">{(() => { const s = trustonicStatusOf(a.serial_number); return <span className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider ${s.cls}`}>{s.label}</span>; })()}</td>
                         <td className="px-6 py-4 text-xs text-slate-500">
-                          {a.assigned_to_user_id ? users.find(u => u.id === a.assigned_to_user_id)?.username || a.assigned_to_user_id : 'No Asignado'}
+                          {a.assigned_to_user_id ? users.find(u => u.id === a.assigned_to_user_id)?.username || a.assigned_to_user_id : t('No Asignado')}
                         </td>
                         <td className="px-6 py-4">
+                          {isAdminUser && !trustonicStatusOf(a.serial_number).enrolled && (
+                            <button
+                              onClick={() => { setEditingInventoryItem(a); setNewImei(a.serial_number || ''); setNewVariant(a.variant || ''); setImeiError(''); setEnrollMsg(''); setEnroll({ ...emptyEnroll, on: true }); setIsAddImeiOpen(true); setIsAssignOpen(false); }}
+                              className="px-3 py-1.5 mr-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-600 rounded-xl transition-colors font-bold text-xs"
+                              title={t('Enrolar en Trustonic')}
+                            >
+                              <ShieldCheck size={14} className="inline mr-1" />{t('Enrolar')}
+                            </button>
+                          )}
                           <button
                             onClick={() => {
                               setEditingInventoryItem(a);
@@ -581,9 +626,9 @@ const ProductModal = ({ isOpen, onClose, product, onSave, session, inventory = [
                               setIsAssignOpen(false);
                             }}
                             className="px-3 py-1.5 bg-slate-100 hover:bg-blue-50 text-slate-600 hover:text-blue-600 rounded-xl transition-colors flex items-center gap-1.5 font-bold text-xs"
-                            title="Editar IMEI"
+                            title={t('Editar IMEI')}
                           >
-                            <Edit size={14} /> Editar
+                            <Edit size={14} /> {t('Editar')}
                           </button>
                           <button
                             onClick={() => {
@@ -593,9 +638,9 @@ const ProductModal = ({ isOpen, onClose, product, onSave, session, inventory = [
                               setIsAddImeiOpen(false);
                             }}
                             className="px-3 py-1.5 bg-slate-100 hover:bg-emerald-50 text-slate-600 hover:text-emerald-600 rounded-xl transition-colors flex items-center gap-1.5 font-bold text-xs ml-2"
-                            title="Asignar a Vendedor"
+                            title={t('Asignar a Vendedor')}
                           >
-                            <Users size={14} /> Asignar
+                            <Users size={14} /> {t('Asignar')}
                           </button>
                         </td>
                       </>
@@ -648,7 +693,7 @@ const ProductModal = ({ isOpen, onClose, product, onSave, session, inventory = [
                               </div>
                               <div>
                                 <h4 className="font-black text-slate-900 text-lg">
-                                  {editingInventoryItem ? 'Editar IMEI' : 'Agregar IMEI'}
+                                  {editingInventoryItem ? t('Editar IMEI') : t('Agregar IMEI')}
                                 </h4>
                                 <p className="text-xs text-slate-400 font-bold">{product?.name}</p>
                               </div>
@@ -657,11 +702,11 @@ const ProductModal = ({ isOpen, onClose, product, onSave, session, inventory = [
                           </div>
 
                           <div className="space-y-2">
-                            <label className="text-[11px] font-black uppercase tracking-widest text-slate-500 ml-1">Número de IMEI (15 Dígitos)</label>
+                            <label className="text-[11px] font-black uppercase tracking-widest text-slate-500 ml-1">{t('Número de IMEI (15 Dígitos)')}</label>
                             <input 
                               type="text"
                               maxLength={18}
-                              placeholder="Ej. 358694091234567"
+                              placeholder={t('Ej. 358694091234567')}
                               value={newImei}
                               onChange={(e) => {
                                 const val = e.target.value.replace(/[^a-zA-Z0-9-]/g, '');
@@ -679,22 +724,63 @@ const ProductModal = ({ isOpen, onClose, product, onSave, session, inventory = [
                           </div>
 
                           <div className="space-y-2">
-                            <label className="text-[11px] font-black uppercase tracking-widest text-slate-500 ml-1">Variante / Capacidad / Color</label>
+                            <label className="text-[11px] font-black uppercase tracking-widest text-slate-500 ml-1">{t('Variante / Capacidad / Color')}</label>
                             <input 
                               type="text"
-                              placeholder="Ej. 128GB Azul"
+                              placeholder={t('Ej. 128GB Azul')}
                               value={newVariant}
                               onChange={(e) => setNewVariant(e.target.value)}
                               className="w-full bg-slate-50 border-2 border-slate-200 rounded-2xl py-3.5 px-5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all text-base"
                             />
                           </div>
 
+                          {isAdminUser && (!editingInventoryItem || !trustonicStatusOf(editingInventoryItem.serial_number).enrolled) && (
+                            <div className="rounded-2xl border border-indigo-100 bg-indigo-50/40 p-4 space-y-3">
+                              <label className="flex items-center justify-between cursor-pointer">
+                                <span className="text-[11px] font-black uppercase tracking-widest text-indigo-700">{t('Enrolar en Trustonic')}</span>
+                                <input type="checkbox" checked={enroll.on} onChange={e => setEnroll({ ...enroll, on: e.target.checked })} className="w-5 h-5 accent-indigo-600" />
+                              </label>
+                              {enroll.on && (
+                                <div className="grid grid-cols-2 gap-3 text-xs font-bold text-slate-600">
+                                  <label>{t('Tipo de ID')}
+                                    <select value={enroll.idType} onChange={e => setEnroll({ ...enroll, idType: e.target.value })} className="w-full mt-1 bg-white border border-slate-200 rounded-xl p-2"><option value="imei">{t('IMEI')}</option><option value="serialNo">{t('N° de serie')}</option></select>
+                                  </label>
+                                  <label>{t('Dispositivo')}
+                                    <select value={enroll.deviceType} onChange={e => setEnroll({ ...enroll, deviceType: e.target.value })} className="w-full mt-1 bg-white border border-slate-200 rounded-xl p-2"><option value="smartphone">{t('Smartphone')}</option><option value="tablet">{t('Tablet')}</option></select>
+                                  </label>
+                                  <label className="col-span-2">{t('IMEI 2 (opcional)')}
+                                    <input value={enroll.imei2} onChange={e => setEnroll({ ...enroll, imei2: e.target.value.replace(/[^0-9]/g, '') })} className="w-full mt-1 bg-white border border-slate-200 rounded-xl p-2 font-mono" />
+                                  </label>
+                                  <label className="col-span-2">{t('Servicio')}
+                                    <select value={enroll.service} onChange={e => setEnroll({ ...enroll, service: e.target.value })} className="w-full mt-1 bg-white border border-slate-200 rounded-xl p-2"><option value="financing">{t('Financiamiento de dispositivo')}</option><option value="inventory">{t('Solo inventario')}</option></select>
+                                  </label>
+                                  {enroll.service === 'financing' && (
+                                    <label>{t('Modalidad')}
+                                      <select value={enroll.paymentMethod} onChange={e => setEnroll({ ...enroll, paymentMethod: e.target.value })} className="w-full mt-1 bg-white border border-slate-200 rounded-xl p-2"><option value="prepaid">{t('Prepago')}</option><option value="postpaid">{t('Pospago')}</option></select>
+                                    </label>
+                                  )}
+                                  {enroll.service === 'financing' && enroll.paymentMethod === 'prepaid' && (
+                                    <div className="flex gap-2">
+                                      <label className="flex-1">{t('Recarga (1-1095)')}
+                                        <input type="number" min="1" max="1095" value={enroll.reloadTime} onChange={e => setEnroll({ ...enroll, reloadTime: e.target.value })} className="w-full mt-1 bg-white border border-slate-200 rounded-xl p-2" />
+                                      </label>
+                                      <label className="flex-1">{t('Unidad')}
+                                        <select value={enroll.reloadTimeUnit} onChange={e => setEnroll({ ...enroll, reloadTimeUnit: e.target.value })} className="w-full mt-1 bg-white border border-slate-200 rounded-xl p-2"><option value="hour">{t('Horas')}</option><option value="day">{t('Días')}</option><option value="week">{t('Semanas')}</option><option value="month">{t('Meses')}</option><option value="year">{t('Años')}</option></select>
+                                      </label>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                              {enrollMsg && <p className="text-xs font-bold text-amber-600">{enrollMsg}</p>}
+                            </div>
+                          )}
+
                           <div className="pt-2 flex justify-end gap-3">
                             <button 
                               onClick={() => { setIsAddImeiOpen(false); setEditingInventoryItem(null); setNewImei(''); setNewVariant(''); setImeiError(''); }} 
                               className="px-5 py-3 rounded-xl font-black uppercase tracking-widest text-[11px] text-slate-400 hover:text-slate-600 transition-all"
                             >
-                              Cancelar
+                              {t('Cancelar')}
                             </button>
                             <button 
                               disabled={!newImei || newImei.trim().length < 5 || isSubmittingImei}
@@ -704,12 +790,25 @@ const ProductModal = ({ isOpen, onClose, product, onSave, session, inventory = [
                                   setImeiError('Ingresa un IMEI válido');
                                   return;
                                 }
+                                const enrollErr = validateEnroll(trimmed);
+                                if (enrollErr) { setImeiError(enrollErr); return; }
                                 setIsSubmittingImei(true);
                                 try {
                                   if (editingInventoryItem) {
                                     await onEditInventory(editingInventoryItem, trimmed, newVariant.trim());
                                   } else {
-                                    await onAddInventory(product.name, trimmed, newVariant.trim());
+                                    const productName = (product?.name || formData.name || '').trim();
+                                    if (!productName) throw new Error('Primero captura el nombre del producto en la pestaña General.');
+                                    await onAddInventory(productName, trimmed, newVariant.trim());
+                                  }
+                                  if (enroll.on) {
+                                    try {
+                                      await doEnroll(trimmed, formData.manufacturer, `${formData.model || ''} ${newVariant.trim()}`.trim());
+                                      await refreshData();
+                                    } catch (enErr) {
+                                      setImeiError(`IMEI guardado, pero el enrolamiento falló: ${enErr.message}`);
+                                      return;
+                                    }
                                   }
                                   setIsAddImeiOpen(false);
                                   setEditingInventoryItem(null);
@@ -724,7 +823,7 @@ const ProductModal = ({ isOpen, onClose, product, onSave, session, inventory = [
                               }}
                               className="px-7 py-3 bg-blue-600 text-white rounded-xl font-black uppercase tracking-widest text-[11px] shadow-lg shadow-blue-600/30 hover:bg-blue-700 disabled:opacity-50 transition-all"
                             >
-                              {isSubmittingImei ? 'Guardando...' : (editingInventoryItem ? 'Actualizar IMEI' : 'Guardar IMEI')}
+                              {isSubmittingImei ? t('Guardando...') : (editingInventoryItem ? t('Actualizar IMEI') : t('Guardar IMEI'))}
                             </button>
                           </div>
                         </motion.div>
@@ -738,16 +837,16 @@ const ProductModal = ({ isOpen, onClose, product, onSave, session, inventory = [
                       <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
                         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm" onClick={() => setIsAssignOpen(false)} />
                         <motion.div initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.95, opacity: 0 }} className="relative bg-white rounded-3xl p-6 w-full max-w-sm shadow-2xl space-y-4">
-                          <h4 className="font-black text-slate-800">Asignar Inventario</h4>
+                          <h4 className="font-black text-slate-800">{t('Asignar Inventario')}</h4>
                           <p className="text-xs text-slate-500 font-mono">{editingInventoryItem.serial_number}</p>
                           <div className="space-y-1.5 pt-2">
-                            <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-1">Vendedor / Agente</label>
+                            <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Vendedor / Agente')}</label>
                             <select 
                               className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3 px-4 font-bold text-slate-800 focus:border-emerald-600 outline-none transition-all"
                               value={assignSellerId}
                               onChange={e => setAssignSellerId(e.target.value)}
                             >
-                              <option value="">-- Quitar Asignación --</option>
+                              <option value="">{t('-- Quitar Asignación --')}</option>
                               {(() => {
                                 const targetStore = activeScope?.orgName === 'Tienda Central' ? null : (activeScope?.orgId || session?.storeId);
                                 const getDescendantIds = (nodeId, struct) => {
@@ -770,7 +869,7 @@ const ProductModal = ({ isOpen, onClose, product, onSave, session, inventory = [
                             </select>
                           </div>
                           <div className="pt-2 flex justify-end gap-3">
-                            <button onClick={() => setIsAssignOpen(false)} className="px-5 py-3 rounded-xl font-bold uppercase text-[11px] text-slate-400">Cancelar</button>
+                            <button onClick={() => setIsAssignOpen(false)} className="px-5 py-3 rounded-xl font-bold uppercase text-[11px] text-slate-400">{t('Cancelar')}</button>
                             <button 
                             onClick={async () => {
                               console.log('--- FRONTEND ASSIGN CLICKED ---', {
@@ -807,7 +906,7 @@ const ProductModal = ({ isOpen, onClose, product, onSave, session, inventory = [
                               }
                             }}
                               className="px-7 py-3 bg-emerald-600 text-white rounded-xl font-black uppercase tracking-widest text-[11px] shadow-lg shadow-emerald-600/30 hover:bg-emerald-700"
-                            >Guardar</button>
+                            >{t('Guardar')}</button>
                           </div>
                         </motion.div>
                       </div>
@@ -819,9 +918,9 @@ const ProductModal = ({ isOpen, onClose, product, onSave, session, inventory = [
           )}
         </div>
         <div className="p-5 md:p-8 bg-slate-50 border-t border-slate-100 flex gap-4">
-          <button onClick={onClose} className="px-10 py-4 rounded-2xl font-black uppercase tracking-widest text-[12px] text-slate-400 hover:text-slate-600 transition-all">Cerrar</button>
+          <button onClick={onClose} className="px-10 py-4 rounded-2xl font-black uppercase tracking-widest text-[12px] text-slate-400 hover:text-slate-600 transition-all">{t('Cerrar')}</button>
           {activeTab === 'general' && (
-            <><div className="flex-1" /><button onClick={handleSave} className="px-14 bg-blue-600 text-white py-4 rounded-2xl font-black uppercase tracking-widest text-[12px] shadow-xl shadow-blue-600/30 hover:scale-[1.02] active:scale-95 transition-all">{product ? 'Guardar Cambios' : 'Crear Producto Maestro'}</button></>
+            <><div className="flex-1" /><button onClick={handleSave} className="px-14 bg-blue-600 text-white py-4 rounded-2xl font-black uppercase tracking-widest text-[12px] shadow-xl shadow-blue-600/30 hover:scale-[1.02] active:scale-95 transition-all">{product ? t('Guardar Cambios') : t('Crear Producto Maestro')}</button></>
           )}
         </div>
       </motion.div>
@@ -876,8 +975,8 @@ const TermModal = ({ isOpen, onClose, term, onSave, globalSettings, tenantId }) 
           <div className="flex items-center gap-4">
             <div className="w-12 h-12 bg-blue-600 rounded-2xl flex items-center justify-center text-white shadow-lg shadow-blue-600/20"><Tag size={24} /></div>
             <div>
-              <h3 className="text-xl font-black text-slate-900 tracking-tighter">{term ? 'Editar Término' : 'Nuevo Término'}</h3>
-              <p className="text-slate-400 text-[12px] font-bold uppercase tracking-widest mt-0.5">Gestión de Planes</p>
+              <h3 className="text-xl font-black text-slate-900 tracking-tighter">{term ? t('Editar Término') : t('Nuevo Término')}</h3>
+              <p className="text-slate-400 text-[12px] font-bold uppercase tracking-widest mt-0.5">{t('Gestión de Planes')}</p>
             </div>
           </div>
           <button onClick={onClose} className="p-3 hover:bg-white rounded-2xl transition-all text-slate-400"><X size={20} /></button>
@@ -885,47 +984,47 @@ const TermModal = ({ isOpen, onClose, term, onSave, globalSettings, tenantId }) 
         <div className="p-8 overflow-y-auto space-y-5">
           <div className="grid grid-cols-2 gap-5">
             <div className="space-y-1.5">
-              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Tipo de Plan</label>
+              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Tipo de Plan')}</label>
               <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base appearance-none" value={formData.type} onChange={e => setFormData({...formData, type: e.target.value})}>
                 {['Contado', 'Crédito'].map(t => <option key={t} value={t}>{t}</option>)}
               </select>
             </div>
             <div className="space-y-1.5">
-              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Nombre del Plan (*)</label>
+              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Nombre del Plan (*)')}</label>
               <input type="text" className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} />
             </div>
             
             {formData.type === 'Crédito' && (
               <>
                 <div className="space-y-1.5">
-                  <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Enganche ({globalSettings?.upfront_type === 'Porciento' ? '%' : '$'})</label>
+                  <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Enganche (')}{globalSettings?.upfront_type === 'Porciento' ? '%' : '$'})</label>
                   <input type="text" className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.upfront_percentage} onChange={e => setFormData({...formData, upfront_percentage: e.target.value})} />
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Interés ({globalSettings?.interest_type === 'Monto' ? '$' : '%'})</label>
+                  <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Interés (')}{globalSettings?.interest_type === 'Monto' ? '$' : '%'})</label>
                   <input type="text" className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.interest_percentage || ''} onChange={e => setFormData({...formData, interest_percentage: e.target.value})} />
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Período (Meses)</label>
+                  <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Período (Meses)')}</label>
                   <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base appearance-none" value={formData.credit_period_months || 12} onChange={e => setFormData({...formData, credit_period_months: parseInt(e.target.value)})}>
-                    {[12, 18].map(t => <option key={t} value={t}>{t} meses</option>)}
+                    {[12, 18].map(t => <option key={t} value={t}>{t} {t('meses')}</option>)}
                   </select>
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Frecuencia (Días)</label>
+                  <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Frecuencia (Días)')}</label>
                   <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base appearance-none" value={formData.frequency_days || defaultFrequency} onChange={e => setFormData({...formData, frequency_days: parseInt(e.target.value)})}>
-                    {frequencyOptions.map(t => <option key={t} value={t}>{t} días</option>)}
+                    {frequencyOptions.map(t => <option key={t} value={t}>{t} {t('días')}</option>)}
                   </select>
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">No. de pagos a realizar (Auto)</label>
+                  <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('No. de pagos a realizar (Auto)')}</label>
                   <input type="text" disabled className="w-full bg-slate-100 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-500 outline-none transition-all text-base cursor-not-allowed" value={formData.installments_count || 1} />
                 </div>
               </>
             )}
 
             <div className="space-y-1.5">
-              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Estado</label>
+              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Estado')}</label>
               <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base appearance-none" value={formData.status} onChange={e => setFormData({...formData, status: e.target.value})}>
                 {['Active', 'Inactive'].map(t => <option key={t} value={t}>{t}</option>)}
               </select>
@@ -936,23 +1035,22 @@ const TermModal = ({ isOpen, onClose, term, onSave, globalSettings, tenantId }) 
             <div className="bg-blue-50 p-5 rounded-2xl border border-blue-100 flex gap-4 text-sm text-blue-800">
               <AlertCircle size={24} className="shrink-0 text-blue-500" />
               <div>
-                <p className="font-bold text-blue-900 mb-1">Funcionamiento del Plan a Crédito</p>
+                <p className="font-bold text-blue-900 mb-1">{t('Funcionamiento del Plan a Crédito')}</p>
                 <p className="font-medium text-blue-800/80">
-                  Al vender un producto con este plan, la plataforma solicitará automáticamente un enganche inicial de <strong>${formData.upfront_percentage || 0}</strong>. 
-                  El saldo restante será dividido en <strong>{formData.installments_count} pagos iguales</strong> que el cliente deberá cubrir cada <strong>{formData.frequency_days || defaultFrequency} días</strong>.
+                  {t('Al vender un producto con este plan, la plataforma solicitará automáticamente un enganche inicial de')} <strong>${formData.upfront_percentage || 0}</strong>{t('. El saldo restante será dividido en')} <strong>{formData.installments_count} {t('pagos iguales')}</strong> {t('que el cliente deberá cubrir cada')} <strong>{formData.frequency_days || defaultFrequency} {t('días')}</strong>.
                 </p>
               </div>
             </div>
           )}
 
           <div className="space-y-1.5">
-            <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Descripción</label>
+            <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Descripción')}</label>
             <textarea rows={3} className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl py-4 px-6 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all resize-none text-base" value={formData.description} onChange={e => setFormData({...formData, description: e.target.value})} />
           </div>
         </div>
         <div className="p-5 md:p-8 bg-slate-50 border-t border-slate-100 flex gap-4">
-          <button onClick={onClose} className="px-10 py-4 rounded-2xl font-black uppercase tracking-widest text-[12px] text-slate-400 hover:text-slate-600 transition-all">Cancelar</button>
-          <div className="flex-1" /><button onClick={() => onSave(formData)} className="px-14 bg-blue-600 text-white py-4 rounded-2xl font-black uppercase tracking-widest text-[12px] shadow-xl shadow-blue-600/30 hover:scale-[1.02] active:scale-95 transition-all">{term ? 'Guardar Cambios' : 'Crear Término'}</button>
+          <button onClick={onClose} className="px-10 py-4 rounded-2xl font-black uppercase tracking-widest text-[12px] text-slate-400 hover:text-slate-600 transition-all">{t('Cancelar')}</button>
+          <div className="flex-1" /><button onClick={() => onSave(formData)} className="px-14 bg-blue-600 text-white py-4 rounded-2xl font-black uppercase tracking-widest text-[12px] shadow-xl shadow-blue-600/30 hover:scale-[1.02] active:scale-95 transition-all">{term ? t('Guardar Cambios') : t('Crear Término')}</button>
         </div>
       </motion.div>
     </div>
@@ -984,8 +1082,8 @@ const DataCollectionModal = ({ isOpen, onClose, collection, onSave }) => {
           <div className="flex items-center gap-4">
             <div className="w-12 h-12 bg-emerald-600 rounded-2xl flex items-center justify-center text-white shadow-lg shadow-emerald-600/20"><ClipboardCheck size={24} /></div>
             <div>
-              <h3 className="text-xl font-black text-slate-900 tracking-tighter">{collection ? 'Editar Flujo' : 'Nuevo Flujo de Datos'}</h3>
-              <p className="text-slate-400 text-[12px] font-bold uppercase tracking-widest mt-0.5">Configuración de Captura Dinámica</p>
+              <h3 className="text-xl font-black text-slate-900 tracking-tighter">{collection ? t('Editar Flujo') : t('Nuevo Flujo de Datos')}</h3>
+              <p className="text-slate-400 text-[12px] font-bold uppercase tracking-widest mt-0.5">{t('Configuración de Captura Dinámica')}</p>
             </div>
           </div>
           <button onClick={onClose} className="p-3 hover:bg-white rounded-2xl transition-all text-slate-400"><LogOut size={20} /></button>
@@ -994,36 +1092,36 @@ const DataCollectionModal = ({ isOpen, onClose, collection, onSave }) => {
         <div className="p-5 md:p-8 overflow-y-auto space-y-8">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="space-y-1.5">
-              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Nombre del Formulario</label>
+              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Nombre del Formulario')}</label>
               <input className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} />
             </div>
             <div className="space-y-1.5">
-              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Categoría / Tipo</label>
+              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Categoría / Tipo')}</label>
               <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base appearance-none" value={formData.category} onChange={e => setFormData({...formData, category: e.target.value})}>
-                <option value="onboarding">Onboarding</option>
-                <option value="standalone">Standalone</option>
-                <option value="client-linked">Client-linked</option>
+                <option value="onboarding">{t('Onboarding')}</option>
+                <option value="standalone">{t('Standalone')}</option>
+                <option value="client-linked">{t('Client-linked')}</option>
               </select>
             </div>
           </div>
 
           <div className="space-y-4">
             <div className="flex justify-between items-center">
-              <p className="text-[12px] font-black text-slate-400 uppercase tracking-[0.2em]">Estructura de Preguntas ({formData.questions.length})</p>
-              <button onClick={addQuestion} className="flex items-center gap-2 text-blue-600 text-[12px] font-black uppercase tracking-widest hover:bg-blue-50 px-3 py-2 rounded-lg transition-all"><Plus size={14} /> Añadir Campo</button>
+              <p className="text-[12px] font-black text-slate-400 uppercase tracking-[0.2em]">{t('Estructura de Preguntas (')}{formData.questions.length})</p>
+              <button onClick={addQuestion} className="flex items-center gap-2 text-blue-600 text-[12px] font-black uppercase tracking-widest hover:bg-blue-50 px-3 py-2 rounded-lg transition-all"><Plus size={14} /> {t('Añadir Campo')}</button>
             </div>
             
             <div className="space-y-3">
               {formData.questions.map((q, i) => (
                 <div key={q.id} className="p-5 bg-slate-50 rounded-2xl border border-slate-100 flex gap-4 items-center">
                   <div className="flex-1 space-y-1">
-                    <input placeholder="Texto de la pregunta" className="w-full bg-transparent font-bold text-slate-800 outline-none text-base" value={q.text} onChange={e => updateQuestion(i, {...q, text: e.target.value})} />
+                    <input placeholder={t('Texto de la pregunta')} className="w-full bg-transparent font-bold text-slate-800 outline-none text-base" value={q.text} onChange={e => updateQuestion(i, {...q, text: e.target.value})} />
                   </div>
                   <select className="bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-sm font-bold text-slate-600 outline-none" value={q.type} onChange={e => updateQuestion(i, {...q, type: e.target.value})}>
-                    <option value="text">Texto</option>
-                    <option value="number">Número</option>
-                    <option value="date">Fecha</option>
-                    <option value="select">Selección</option>
+                    <option value="text">{t('Texto')}</option>
+                    <option value="number">{t('Número')}</option>
+                    <option value="date">{t('Fecha')}</option>
+                    <option value="select">{t('Selección')}</option>
                   </select>
                   <button onClick={() => setFormData({...formData, questions: formData.questions.filter((_, idx) => idx !== i)})} className="p-2 text-slate-300 hover:text-red-500 transition-all"><LogOut size={16} /></button>
                 </div>
@@ -1033,8 +1131,8 @@ const DataCollectionModal = ({ isOpen, onClose, collection, onSave }) => {
         </div>
 
         <div className="p-5 md:p-8 bg-slate-50 border-t border-slate-100 flex gap-4">
-          <button onClick={onClose} className="px-10 py-4 rounded-2xl font-black uppercase tracking-widest text-[12px] text-slate-400 hover:text-slate-600 transition-all">Cancelar</button>
-          <div className="flex-1" /><button onClick={() => onSave(formData)} className="px-14 bg-emerald-600 text-white py-4 rounded-2xl font-black uppercase tracking-widest text-[12px] shadow-xl shadow-emerald-600/30 hover:scale-[1.02] active:scale-95 transition-all">{collection ? 'Guardar Cambios' : 'Crear Flujo de Datos'}</button>
+          <button onClick={onClose} className="px-10 py-4 rounded-2xl font-black uppercase tracking-widest text-[12px] text-slate-400 hover:text-slate-600 transition-all">{t('Cancelar')}</button>
+          <div className="flex-1" /><button onClick={() => onSave(formData)} className="px-14 bg-emerald-600 text-white py-4 rounded-2xl font-black uppercase tracking-widest text-[12px] shadow-xl shadow-emerald-600/30 hover:scale-[1.02] active:scale-95 transition-all">{collection ? t('Guardar Cambios') : t('Crear Flujo de Datos')}</button>
         </div>
       </motion.div>
     </div>
@@ -1042,7 +1140,21 @@ const DataCollectionModal = ({ isOpen, onClose, collection, onSave }) => {
 };
 
 // --- VISTAS ---
+const LangSwitch = ({ className = '' }) => {
+  const { i18n: i18nInst } = useTranslation();
+  const cur = i18nInst.language === 'en' ? 'en' : 'es';
+  return (
+    <div id="lang-switch" role="group" aria-label={t('Language')} className={`inline-flex items-center bg-slate-100 rounded-full p-1 text-[11px] font-black tracking-widest ${className}`}>
+      {['es', 'en'].map(l => (
+        <button key={l} id={`lang-${l}`} type="button" aria-pressed={cur === l} onClick={() => setLanguage(l)}
+          className={`px-3 py-1.5 rounded-full transition-all ${cur === l ? 'bg-blue-600 text-white shadow' : 'text-slate-400 hover:text-slate-700'}`}>{l.toUpperCase()}</button>
+      ))}
+    </div>
+  );
+};
+
 const DashboardView = ({ summary, session, data, setView, onNewSale, onNewPayment }) => {
+  const { t } = useTranslation();
   const isManager = (session?.scope_role || '').toUpperCase() === 'MANAGER' || session?.role === 'manager';
   const isSeller = (session?.scope_role || '').toUpperCase() === 'STAFF' || session?.role === 'agent' || session?.role === 'seller' || session?.role === 'assistant';
   const isDirector = !isManager && !isSeller;
@@ -1076,8 +1188,8 @@ const DashboardView = ({ summary, session, data, setView, onNewSale, onNewPaymen
       <div className="space-y-10">
         <div className="flex justify-between items-end mb-10">
           <div>
-            <h2 className="text-4xl font-black text-slate-900 tracking-tighter">Mi Dashboard</h2>
-            <p className="text-slate-400 font-medium mt-1">Resumen de ventas y metas diarias</p>
+            <h2 className="text-4xl font-black text-slate-900 tracking-tighter">{t('Mi Dashboard')}</h2>
+            <p className="text-slate-400 font-medium mt-1">{t('Resumen de ventas y metas diarias')}</p>
           </div>
         </div>
 
@@ -1085,7 +1197,7 @@ const DashboardView = ({ summary, session, data, setView, onNewSale, onNewPaymen
           <div className="p-8 rounded-[32px] shadow-xl shadow-blue-600/20 flex flex-col gap-8 bg-gradient-to-br from-blue-600 to-indigo-800 text-white">
             <DollarSign size={28} className="text-white opacity-60" />
             <div>
-              <p className="text-[12px] font-black uppercase tracking-widest mb-1 text-white opacity-70">Ventas de Hoy</p>
+              <p className="text-[12px] font-black uppercase tracking-widest mb-1 text-white opacity-70">{t('Ventas de Hoy')}</p>
               <p className="text-3xl font-black tracking-tighter text-white">${todaySales.toLocaleString()}</p>
             </div>
           </div>
@@ -1093,7 +1205,7 @@ const DashboardView = ({ summary, session, data, setView, onNewSale, onNewPaymen
           <div className="p-8 rounded-[32px] shadow-sm border border-slate-100/50 flex flex-col gap-8 bg-white">
             <Clock size={28} className="text-amber-500 opacity-50" />
             <div>
-              <p className="text-[12px] font-black uppercase tracking-widest mb-1 text-slate-400">Pendientes de Firma</p>
+              <p className="text-[12px] font-black uppercase tracking-widest mb-1 text-slate-400">{t('Pendientes de Firma')}</p>
               <p className="text-3xl font-black tracking-tighter text-slate-800">{pendingContracts.length}</p>
             </div>
           </div>
@@ -1101,7 +1213,7 @@ const DashboardView = ({ summary, session, data, setView, onNewSale, onNewPaymen
           <div className="p-8 rounded-[32px] shadow-sm border border-slate-100/50 flex flex-col gap-8 bg-white">
             <FileText size={28} className="text-emerald-500 opacity-50" />
             <div>
-              <p className="text-[12px] font-black uppercase tracking-widest mb-1 text-slate-400">Contratos Firmados</p>
+              <p className="text-[12px] font-black uppercase tracking-widest mb-1 text-slate-400">{t('Contratos Firmados')}</p>
               <p className="text-3xl font-black tracking-tighter text-slate-800">{signedContracts.length}</p>
             </div>
           </div>
@@ -1109,12 +1221,12 @@ const DashboardView = ({ summary, session, data, setView, onNewSale, onNewPaymen
         
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mt-8">
           <button onClick={onNewSale} className="p-6 bg-blue-50 text-blue-700 rounded-3xl font-bold flex items-center justify-between border border-blue-100 hover:bg-blue-600 hover:text-white transition-all group">
-            <span className="text-lg">Crear nueva Venta</span>
+            <span className="text-lg">{t('Crear nueva Venta')}</span>
             <FileText size={24} className="group-hover:scale-110 transition-transform" />
           </button>
           
           <button onClick={onNewPayment} className="p-6 bg-emerald-50 text-emerald-700 rounded-3xl font-bold flex items-center justify-between border border-emerald-100 hover:bg-emerald-500 hover:text-white transition-all group">
-            <span className="text-lg">Registrar un pago</span>
+            <span className="text-lg">{t('Registrar un pago')}</span>
             <DollarSign size={24} className="group-hover:scale-110 transition-transform" />
           </button>
         </div>
@@ -1127,8 +1239,8 @@ const DashboardView = ({ summary, session, data, setView, onNewSale, onNewPaymen
       <div className="space-y-10">
         <div className="flex justify-between items-end mb-10">
           <div>
-            <h2 className="text-4xl font-black text-slate-900 tracking-tighter">Dashboard Gerencial</h2>
-            <p className="text-slate-400 font-medium mt-1">Supervisión de sucursal y equipo de ventas</p>
+            <h2 className="text-4xl font-black text-slate-900 tracking-tighter">{t('Dashboard Gerencial')}</h2>
+            <p className="text-slate-400 font-medium mt-1">{t('Supervisión de sucursal y equipo de ventas')}</p>
           </div>
         </div>
 
@@ -1136,7 +1248,7 @@ const DashboardView = ({ summary, session, data, setView, onNewSale, onNewPaymen
           <div className="p-8 rounded-[32px] shadow-xl shadow-indigo-600/20 flex flex-col gap-8 bg-gradient-to-br from-indigo-600 to-purple-800 text-white">
             <TrendingUp size={28} className="text-white opacity-60" />
             <div>
-              <p className="text-[12px] font-black uppercase tracking-widest mb-1 text-white opacity-70">Recaudación (Sucursal)</p>
+              <p className="text-[12px] font-black uppercase tracking-widest mb-1 text-white opacity-70">{t('Recaudación (Sucursal)')}</p>
               <p className="text-3xl font-black tracking-tighter text-white">${Number(summary.totalPaid || 0).toLocaleString()}</p>
             </div>
           </div>
@@ -1144,7 +1256,7 @@ const DashboardView = ({ summary, session, data, setView, onNewSale, onNewPaymen
           <div className="p-8 rounded-[32px] shadow-sm border border-slate-100/50 flex flex-col gap-8 bg-white">
             <Users size={28} className="text-blue-500 opacity-50" />
             <div>
-              <p className="text-[12px] font-black uppercase tracking-widest mb-1 text-slate-400">Clientes Totales</p>
+              <p className="text-[12px] font-black uppercase tracking-widest mb-1 text-slate-400">{t('Clientes Totales')}</p>
               <p className="text-3xl font-black tracking-tighter text-slate-800">{dashboardClients?.length || 0}</p>
             </div>
           </div>
@@ -1152,7 +1264,7 @@ const DashboardView = ({ summary, session, data, setView, onNewSale, onNewPaymen
           <div className="p-8 rounded-[32px] shadow-sm border border-slate-100/50 flex flex-col gap-8 bg-white">
             <FileText size={28} className="text-emerald-500 opacity-50" />
             <div>
-              <p className="text-[12px] font-black uppercase tracking-widest mb-1 text-slate-400">Contratos Activos</p>
+              <p className="text-[12px] font-black uppercase tracking-widest mb-1 text-slate-400">{t('Contratos Activos')}</p>
               <p className="text-3xl font-black tracking-tighter text-slate-800">{dashboardContracts?.length || 0}</p>
             </div>
           </div>
@@ -1160,7 +1272,7 @@ const DashboardView = ({ summary, session, data, setView, onNewSale, onNewPaymen
           <div className="p-8 rounded-[32px] shadow-sm border border-slate-100/50 flex flex-col gap-8 bg-white">
             <Tag size={28} className="text-amber-500 opacity-50" />
             <div>
-              <p className="text-[12px] font-black uppercase tracking-widest mb-1 text-slate-400">Inventario Disponible</p>
+              <p className="text-[12px] font-black uppercase tracking-widest mb-1 text-slate-400">{t('Inventario Disponible')}</p>
               <p className="text-3xl font-black tracking-tighter text-slate-800">{inventoryAvailable}</p>
             </div>
           </div>
@@ -1168,17 +1280,17 @@ const DashboardView = ({ summary, session, data, setView, onNewSale, onNewPaymen
         
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mt-8">
           <div className="bg-white p-8 rounded-[32px] shadow-sm border border-slate-100/50">
-             <h3 className="text-lg font-black text-slate-800 mb-4 flex items-center gap-2"><Calendar size={20} className="text-slate-400"/> Resumen de Vendedores</h3>
-             <p className="text-slate-500 text-sm">Gestiona el rendimiento de tu equipo. Revisa la tabla de usuarios para detalles de ventas por agente.</p>
-             <button onClick={() => setView('manage-users')} className="mt-4 text-blue-600 font-bold text-sm hover:underline">Ver Equipo</button>
+             <h3 className="text-lg font-black text-slate-800 mb-4 flex items-center gap-2"><Calendar size={20} className="text-slate-400"/> {t('Resumen de Vendedores')}</h3>
+             <p className="text-slate-500 text-sm">{t('Gestiona el rendimiento de tu equipo. Revisa la tabla de usuarios para detalles de ventas por agente.')}</p>
+             <button onClick={() => setView('manage-users')} className="mt-4 text-blue-600 font-bold text-sm hover:underline">{t('Ver Equipo')}</button>
           </div>
           
           <div className="bg-white p-8 rounded-[32px] shadow-sm border border-slate-100/50">
-             <h3 className="text-lg font-black text-slate-800 mb-4 flex items-center gap-2"><AlertCircle size={20} className="text-slate-400"/> Alertas de Tienda</h3>
-             <p className="text-slate-500 text-sm">Contratos pendientes o problemas de inventario aparecerán aquí.</p>
+             <h3 className="text-lg font-black text-slate-800 mb-4 flex items-center gap-2"><AlertCircle size={20} className="text-slate-400"/> {t('Alertas de Tienda')}</h3>
+             <p className="text-slate-500 text-sm">{t('Contratos pendientes o problemas de inventario aparecerán aquí.')}</p>
              <div className="mt-4 flex gap-2 flex-wrap">
-                 {pendingContracts.length > 0 && <span className="px-3 py-1 bg-amber-50 text-amber-700 text-xs font-bold rounded-full">{pendingContracts.length} Contratos pendientes</span>}
-                 {inventoryAvailable < 5 && <span className="px-3 py-1 bg-rose-50 text-rose-700 text-xs font-bold rounded-full">Stock bajo ({inventoryAvailable})</span>}
+                 {pendingContracts.length > 0 && <span className="px-3 py-1 bg-amber-50 text-amber-700 text-xs font-bold rounded-full">{pendingContracts.length} {t('Contratos pendientes')}</span>}
+                 {inventoryAvailable < 5 && <span className="px-3 py-1 bg-rose-50 text-rose-700 text-xs font-bold rounded-full">{t('Stock bajo (')}{inventoryAvailable})</span>}
              </div>
           </div>
         </div>
@@ -1191,16 +1303,16 @@ const DashboardView = ({ summary, session, data, setView, onNewSale, onNewPaymen
     <div className="space-y-10">
       <div className="flex justify-between items-end mb-10">
         <div>
-          <h2 className="text-4xl font-black text-slate-900 tracking-tighter">Dashboard General</h2>
-          <p className="text-slate-400 font-medium mt-1">Inteligencia operativa macro (Tenant)</p>
+          <h2 className="text-4xl font-black text-slate-900 tracking-tighter">{t('Dashboard General')}</h2>
+          <p className="text-slate-400 font-medium mt-1">{t('Inteligencia operativa macro (Tenant)')}</p>
         </div>
       </div>
       <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
         {[
-          { label: 'Recaudación Total', value: `$${Number(summary.totalPaid || 0).toLocaleString()}`, icon: DollarSign, bg: 'from-blue-600 to-indigo-800', white: true },
-          { label: 'Clientes Activos', value: summary.totalClients || 0, icon: Users, bg: 'bg-white' },
-          { label: 'Contratos', value: summary.totalContracts || 0, icon: FileText, bg: 'bg-white' },
-          { label: 'Productos', value: summary.totalProducts || 0, icon: Tag, bg: 'bg-white' },
+          { label: t('Recaudación Total'), value: `$${Number(summary.totalPaid || 0).toLocaleString()}`, icon: DollarSign, bg: 'from-blue-600 to-indigo-800', white: true },
+          { label: t('Clientes Activos'), value: summary.totalClients || 0, icon: Users, bg: 'bg-white' },
+          { label: t('Contratos'), value: summary.totalContracts || 0, icon: FileText, bg: 'bg-white' },
+          { label: t('Productos'), value: summary.totalProducts || 0, icon: Tag, bg: 'bg-white' },
         ].map(({ label, value, icon: Icon, bg, white }) => (
           <div key={label} className={`p-8 rounded-[32px] shadow-sm border border-slate-100/50 flex flex-col gap-8 ${white ? `bg-gradient-to-br ${bg} text-white border-0 shadow-xl shadow-blue-600/20` : bg}`}>
             <Icon size={28} className={white ? 'text-white opacity-60' : 'text-blue-600 opacity-50'} />
@@ -1279,14 +1391,14 @@ const ClientsView = ({ clients = [], contracts = [], payments = [], onEdit, onCr
   return (
     <div className="space-y-8">
       <PageHeader 
-        title="Clientes" 
+        title={t('Clientes')} 
         subtitle={`${filtered.length} identidades registradas`} 
         action={
           <button 
             onClick={onCreate}
             className="flex items-center gap-3 bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-2xl font-black text-xs uppercase tracking-widest shadow-xl shadow-blue-600/20 transition-all active:scale-95"
           >
-            <Plus size={16} /> Nuevo Cliente
+            <Plus size={16} /> {t('Nuevo Cliente')}
           </button>
         }
       />
@@ -1299,7 +1411,7 @@ const ClientsView = ({ clients = [], contracts = [], payments = [], onEdit, onCr
             quickFilter === 'all' ? 'bg-slate-900 text-white shadow-lg shadow-slate-900/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>Todos los Clientes</span>
+          <span>{t('Todos los Clientes')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${quickFilter === 'all' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'}`}>{counts.total}</span>
         </button>
 
@@ -1309,7 +1421,7 @@ const ClientsView = ({ clients = [], contracts = [], payments = [], onEdit, onCr
             quickFilter === 'signed' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>Signed</span>
+          <span>{t('Signed')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${quickFilter === 'signed' ? 'bg-white/20 text-white' : 'bg-blue-50 text-blue-700'}`}>{counts.signed}</span>
         </button>
 
@@ -1319,7 +1431,7 @@ const ClientsView = ({ clients = [], contracts = [], payments = [], onEdit, onCr
             quickFilter === 'approved' ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>Approved</span>
+          <span>{t('Approved')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${quickFilter === 'approved' ? 'bg-white/20 text-white' : 'bg-emerald-50 text-emerald-700'}`}>{counts.approved}</span>
         </button>
 
@@ -1329,7 +1441,7 @@ const ClientsView = ({ clients = [], contracts = [], payments = [], onEdit, onCr
             quickFilter === 'pending' ? 'bg-amber-500 text-white shadow-lg shadow-amber-500/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>Pending</span>
+          <span>{t('Pending')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${quickFilter === 'pending' ? 'bg-white/20 text-white' : 'bg-amber-50 text-amber-700'}`}>{counts.pending}</span>
         </button>
 
@@ -1339,7 +1451,7 @@ const ClientsView = ({ clients = [], contracts = [], payments = [], onEdit, onCr
             quickFilter === 'rejected' ? 'bg-rose-600 text-white shadow-lg shadow-rose-600/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>Rejected</span>
+          <span>{t('Rejected')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${quickFilter === 'rejected' ? 'bg-white/20 text-white' : 'bg-rose-50 text-rose-700'}`}>{counts.rejected}</span>
         </button>
 
@@ -1349,7 +1461,7 @@ const ClientsView = ({ clients = [], contracts = [], payments = [], onEdit, onCr
             quickFilter === 'withWallet' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>Con Wallet STP</span>
+          <span>{t('Con Wallet STP')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${quickFilter === 'withWallet' ? 'bg-white/20 text-white' : 'bg-indigo-50 text-indigo-700'}`}>{counts.withWallet}</span>
         </button>
       </div>
@@ -1357,12 +1469,12 @@ const ClientsView = ({ clients = [], contracts = [], payments = [], onEdit, onCr
       {/* Advanced Filter Bar Grid */}
       <div className="bg-white p-5 rounded-[28px] border border-slate-100 shadow-sm grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
         <div className="flex flex-col gap-1.5 md:col-span-2">
-          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Búsqueda por Nombre / ID / Email / Teléfono / CLABE</label>
+          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">{t('Búsqueda por Nombre / ID / Email / Teléfono / CLABE')}</label>
           <div className="relative">
             <input 
               type="text" 
               className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-10 pr-4 py-2.5 text-xs font-bold outline-none focus:border-blue-600 focus:bg-white transition-all" 
-              placeholder="Buscar cliente..." 
+              placeholder={t('Buscar cliente...')} 
               value={filters.search} 
               onChange={e => setFilters({...filters, search: e.target.value})} 
             />
@@ -1371,15 +1483,15 @@ const ClientsView = ({ clients = [], contracts = [], payments = [], onEdit, onCr
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Estado Wallet</label>
+          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">{t('Estado Wallet')}</label>
           <select 
             className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-4 py-2.5 text-xs font-bold outline-none focus:border-blue-600 focus:bg-white transition-all"
             value={filters.walletStatus} 
             onChange={e => setFilters({...filters, walletStatus: e.target.value})}
           >
-            <option value="">Todos los Estados Wallet</option>
-            <option value="withWallet">Con Wallet STP (CLABE)</option>
-            <option value="withoutWallet">Sin Wallet</option>
+            <option value="">{t('Todos los Estados Wallet')}</option>
+            <option value="withWallet">{t('Con Wallet STP (CLABE)')}</option>
+            <option value="withoutWallet">{t('Sin Wallet')}</option>
           </select>
         </div>
 
@@ -1388,7 +1500,7 @@ const ClientsView = ({ clients = [], contracts = [], payments = [], onEdit, onCr
             onClick={() => { setQuickFilter('all'); setFilters({ search: '', status: '', walletStatus: '', entity: '' }); }}
             className="w-full bg-slate-100 hover:bg-slate-200 text-slate-700 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2"
           >
-            <RefreshCw size={14} /> Limpiar Filtros
+            <RefreshCw size={14} /> {t('Limpiar Filtros')}
           </button>
         </div>
       </div>
@@ -1401,7 +1513,7 @@ const ClientsView = ({ clients = [], contracts = [], payments = [], onEdit, onCr
             <td className="px-8 py-5 font-mono text-blue-600 font-bold text-sm">{c.client_number || c.upya_id}</td>
             <td className="px-8 py-5">
               <p className="font-bold text-slate-800">{c.name}</p>
-              {c.external_id && <p className="text-[10px] font-mono text-slate-400 uppercase">Ext: {c.external_id}</p>}
+              {c.external_id && <p className="text-[10px] font-mono text-slate-400 uppercase">{t('Ext:')} {c.external_id}</p>}
             </td>
             <td className="px-8 py-5 text-slate-700 font-bold text-xs">{c.entity || '—'}</td>
             <td className="px-8 py-5 text-slate-500 font-medium text-xs">{c.agent || '—'}</td>
@@ -1414,7 +1526,7 @@ const ClientsView = ({ clients = [], contracts = [], payments = [], onEdit, onCr
               {c.clabe ? (
                 <span className="font-mono text-emerald-600 font-bold bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-100">{c.clabe}</span>
               ) : (
-                <span className="text-slate-300 italic text-xs">Sin wallet</span>
+                <span className="text-slate-300 italic text-xs">{t('Sin wallet')}</span>
               )}
             </td>
             <td className="px-8 py-5"><Badge status={c.status || 'Active'} /></td>
@@ -1440,7 +1552,7 @@ const ClientsView = ({ clients = [], contracts = [], payments = [], onEdit, onCr
                     <button 
                       onClick={() => onEdit(c)} 
                       className="p-2 rounded-xl hover:bg-blue-50 text-slate-400 hover:text-blue-600 transition-all font-bold text-xs"
-                      title="Editar cliente y Wallet"
+                      title={t('Editar cliente y Wallet')}
                     >
                       <Settings2 size={18} />
                     </button>
@@ -1448,7 +1560,7 @@ const ClientsView = ({ clients = [], contracts = [], payments = [], onEdit, onCr
                       <button 
                         onClick={() => handleDelete(c)}
                         className="p-2 rounded-xl hover:bg-rose-50 text-slate-400 hover:text-rose-600 transition-all font-bold text-xs"
-                        title="Eliminar cliente"
+                        title={t('Eliminar cliente')}
                       >
                         <Trash2 size={18} />
                       </button>
@@ -1456,7 +1568,7 @@ const ClientsView = ({ clients = [], contracts = [], payments = [], onEdit, onCr
                       <button 
                         disabled
                         className="p-2 rounded-xl text-slate-200 cursor-not-allowed font-bold text-xs"
-                        title="No se puede eliminar: tiene contratos o pagos registrados"
+                        title={t('No se puede eliminar: tiene contratos o pagos registrados')}
                       >
                         <Trash2 size={18} />
                       </button>
@@ -1696,9 +1808,9 @@ const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet, orgStr
           <div className="flex items-center gap-4">
             <div className="w-12 h-12 bg-blue-600 rounded-2xl flex items-center justify-center text-white"><Users size={24} /></div>
             <div>
-              <h3 className="text-xl font-black text-slate-900">{client ? (client.name || 'Editar Cliente') : 'Nuevo Cliente'}</h3>
+              <h3 className="text-xl font-black text-slate-900">{client ? (client.name || t('Editar Cliente')) : t('Nuevo Cliente')}</h3>
               <p className="text-slate-400 text-[12px] font-bold uppercase tracking-widest mt-0.5">
-                {client ? `Nº Cliente: ${client.client_number || client.upya_id}` : 'Registrar nuevo cliente en Bantos Data Center'}
+                {client ? `Nº Cliente: ${client.client_number || client.upya_id}` : t('Registrar nuevo cliente en Bantos LMS')}
               </p>
             </div>
           </div>
@@ -1711,13 +1823,13 @@ const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet, orgStr
             onClick={() => setActiveTab('info')} 
             className={`py-3.5 px-5 font-black text-xs uppercase tracking-widest border-b-2 transition-all ${activeTab === 'info' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-400 hover:text-slate-600'}`}
           >
-            Datos Personales
+            {t('Datos Personales')}
           </button>
           <button 
             onClick={() => setActiveTab('docs')} 
             className={`py-3.5 px-5 font-black text-xs uppercase tracking-widest border-b-2 transition-all flex items-center gap-2 ${activeTab === 'docs' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-400 hover:text-slate-600'}`}
           >
-            Documentos
+            {t('Documentos')}
             {loadingDocs && <span className="w-3 h-3 border-2 border-slate-300 border-t-slate-500 rounded-full animate-spin"></span>}
           </button>
         </div>
@@ -1729,20 +1841,20 @@ const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet, orgStr
               <div className={activeTab === 'info' ? 'space-y-5' : 'hidden'}>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-black uppercase text-slate-500 tracking-wider mb-2">Nombres *</label>
+                  <label className="block text-xs font-black uppercase text-slate-500 tracking-wider mb-2">{t('Nombres *')}</label>
                   <input 
                     type="text" 
-                    placeholder="Ej. Luz Maria" 
+                    placeholder={t('Ej. Luz Maria')} 
                     value={formData.first_name} 
                     onChange={(e) => setFormData({ ...formData, first_name: e.target.value, name: `${e.target.value} ${formData.last_name}`.trim() })} 
                     className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl p-3.5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all text-sm" 
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-black uppercase text-slate-500 tracking-wider mb-2">Apellidos *</label>
+                  <label className="block text-xs font-black uppercase text-slate-500 tracking-wider mb-2">{t('Apellidos *')}</label>
                   <input 
                     type="text" 
-                    placeholder="Ej. Bautista Santiago" 
+                    placeholder={t('Ej. Bautista Santiago')} 
                     value={formData.last_name} 
                     onChange={(e) => setFormData({ ...formData, last_name: e.target.value, name: `${formData.first_name} ${e.target.value}`.trim() })} 
                     className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl p-3.5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all text-sm" 
@@ -1751,11 +1863,11 @@ const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet, orgStr
               </div>
 
               <div>
-                <label className="block text-xs font-black uppercase text-slate-500 tracking-wider mb-2">Nombre Completo *</label>
+                <label className="block text-xs font-black uppercase text-slate-500 tracking-wider mb-2">{t('Nombre Completo *')}</label>
                 <input 
                   type="text" 
                   required 
-                  placeholder="Ej. Luz Maria Bautista Santiago" 
+                  placeholder={t('Ej. Luz Maria Bautista Santiago')} 
                   value={formData.name} 
                   onChange={(e) => setFormData({ ...formData, name: e.target.value })} 
                   className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl p-3.5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all text-sm" 
@@ -1764,10 +1876,10 @@ const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet, orgStr
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-black uppercase text-slate-500 tracking-wider mb-2">Correo Electrónico</label>
+                  <label className="block text-xs font-black uppercase text-slate-500 tracking-wider mb-2">{t('Correo Electrónico')}</label>
                   <input 
                     type="email" 
-                    placeholder="ejemplo@correo.com" 
+                    placeholder={t('ejemplo@correo.com')} 
                     value={formData.email} 
                     onChange={(e) => setFormData({ ...formData, email: e.target.value })} 
                     className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl p-3.5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all text-sm" 
@@ -1775,10 +1887,10 @@ const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet, orgStr
                 </div>
 
                 <div>
-                  <label className="block text-xs font-black uppercase text-slate-500 tracking-wider mb-2">Teléfono Móvil (Cobranza)</label>
+                  <label className="block text-xs font-black uppercase text-slate-500 tracking-wider mb-2">{t('Teléfono Móvil (Cobranza)')}</label>
                   <input 
                     type="text" 
-                    placeholder="Ej. 5631742835" 
+                    placeholder={t('Ej. 5631742835')} 
                     value={formData.phone} 
                     onChange={(e) => setFormData({ ...formData, phone: e.target.value })} 
                     className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl p-3.5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all text-sm" 
@@ -1788,23 +1900,23 @@ const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet, orgStr
 
               {/* Referencia / Aval para crédito */}
               <div className="bg-slate-50 p-5 rounded-2xl border border-slate-100 space-y-4">
-                <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">Contacto de Referencia / Pariente (Cobranza Financiada)</p>
+                <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">{t('Contacto de Referencia / Pariente (Cobranza Financiada)')}</p>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-500 mb-1">Nombre Referencia / Aval</label>
+                    <label className="block text-[11px] font-bold text-slate-500 mb-1">{t('Nombre Referencia / Aval')}</label>
                     <input 
                       type="text" 
-                      placeholder="Ej. María Santiago (Madre)" 
+                      placeholder={t('Ej. María Santiago (Madre)')} 
                       value={formData.reference_contact} 
                       onChange={(e) => setFormData({ ...formData, reference_contact: e.target.value })} 
                       className="w-full bg-white border border-slate-200 rounded-xl p-3 font-bold text-slate-800 text-xs outline-none focus:border-blue-600" 
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-500 mb-1">Teléfono Referencia</label>
+                    <label className="block text-[11px] font-bold text-slate-500 mb-1">{t('Teléfono Referencia')}</label>
                     <input 
                       type="text" 
-                      placeholder="Ej. 5598765432" 
+                      placeholder={t('Ej. 5598765432')} 
                       value={formData.reference_phone} 
                       onChange={(e) => setFormData({ ...formData, reference_phone: e.target.value })} 
                       className="w-full bg-white border border-slate-200 rounded-xl p-3 font-bold text-slate-800 text-xs outline-none focus:border-blue-600" 
@@ -1815,13 +1927,13 @@ const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet, orgStr
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div>
-                  <label className="block text-xs font-black uppercase text-slate-500 tracking-wider mb-2">Entidad / Distribuidor</label>
+                  <label className="block text-xs font-black uppercase text-slate-500 tracking-wider mb-2">{t('Entidad / Distribuidor')}</label>
                   <select 
                     value={formData.entity} 
                     onChange={(e) => setFormData({ ...formData, entity: e.target.value, agent: '' })} 
                     className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl p-3.5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all text-sm" 
                   >
-                    <option value="">-- Seleccionar Tienda --</option>
+                    <option value="">{t('-- Seleccionar Tienda --')}</option>
                     {formData.entity && !shopNodes.some(s => s.name === formData.entity) && (
                       <option value={formData.entity}>{formData.entity}</option>
                     )}
@@ -1832,13 +1944,13 @@ const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet, orgStr
                 </div>
 
                 <div>
-                  <label className="block text-xs font-black uppercase text-slate-500 tracking-wider mb-2">Agente Asignado</label>
+                  <label className="block text-xs font-black uppercase text-slate-500 tracking-wider mb-2">{t('Agente Asignado')}</label>
                   <select 
                     value={formData.agent} 
                     onChange={(e) => setFormData({ ...formData, agent: e.target.value })} 
                     className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl p-3.5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all text-sm" 
                   >
-                    <option value="">-- Seleccionar Agente --</option>
+                    <option value="">{t('-- Seleccionar Agente --')}</option>
                     {formData.agent && !agentOptions.includes(formData.agent) && (
                       <option value={formData.agent}>{formData.agent}</option>
                     )}
@@ -1851,10 +1963,10 @@ const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet, orgStr
 
               <div className="grid grid-cols-1 gap-4">
                 <div>
-                  <label className="block text-xs font-black uppercase text-slate-500 tracking-wider mb-2">Nº Cliente</label>
+                  <label className="block text-xs font-black uppercase text-slate-500 tracking-wider mb-2">{t('Nº Cliente')}</label>
                   <input 
                     type="text" 
-                    placeholder="Ej. C431857491" 
+                    placeholder={t('Ej. C431857491')} 
                     value={formData.client_number} 
                     onChange={(e) => setFormData({ ...formData, client_number: e.target.value })} 
                     className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl p-3.5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all text-sm" 
@@ -1870,28 +1982,28 @@ const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet, orgStr
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-3">Tipo de Identificación</label>
+                    <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-3">{t('Tipo de Identificación')}</label>
                     <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl p-3.5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all text-sm">
-                      <option>INE / IFE</option><option>Pasaporte</option><option>Cédula Profesional</option>
+                      <option>{t('INE / IFE')}</option><option>{t('Pasaporte')}</option><option>{t('Cédula Profesional')}</option>
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-3">Número de Documento</label>
-                    <input type="text" className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl p-3.5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all text-sm" placeholder="Ej. 0000111122223" value={formData.external_id} onChange={e => setFormData({...formData, external_id: e.target.value})} />
+                    <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-3">{t('Número de Documento')}</label>
+                    <input type="text" className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl p-3.5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all text-sm" placeholder={t('Ej. 0000111122223')} value={formData.external_id} onChange={e => setFormData({...formData, external_id: e.target.value})} />
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-3 flex items-center justify-between">
-                      <span>Captura Identificación (Frente)</span>
-                      {formData.client_id_front && <span className="text-emerald-600 font-black text-xs">✓ Capturado</span>}
+                      <span>{t('Captura Identificación (Frente)')}</span>
+                      {formData.client_id_front && <span className="text-emerald-600 font-black text-xs">{t('✓ Capturado')}</span>}
                     </label>
                     {formData.client_id_front ? (
                       <div className="relative w-full h-36 rounded-2xl overflow-hidden border-2 border-emerald-500 bg-black group">
-                        <img src={formData.client_id_front} alt="Identificación frente" className="w-full h-full object-cover" />
+                        <img src={formData.client_id_front} alt={t('Identificación frente')} className="w-full h-full object-cover" />
                         <div className="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-2 transition-all">
-                          <button type="button" onClick={() => fileFrontRef.current?.click()} className="px-3 py-1.5 bg-blue-600 text-white rounded-xl font-bold text-xs">Cambiar</button>
+                          <button type="button" onClick={() => fileFrontRef.current?.click()} className="px-3 py-1.5 bg-blue-600 text-white rounded-xl font-bold text-xs">{t('Cambiar')}</button>
                           <button type="button" onClick={() => setFormData({ ...formData, client_id_front: '' })} className="p-2 bg-rose-600 text-white rounded-xl font-bold text-xs"><Trash2 size={16} /></button>
                         </div>
                       </div>
@@ -1901,21 +2013,21 @@ const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet, orgStr
                         className="w-full h-36 rounded-2xl border-2 border-dashed border-slate-300 hover:border-blue-500 bg-slate-50/50 hover:bg-blue-50/50 flex flex-col items-center justify-center cursor-pointer transition-all group"
                       >
                         <Camera size={32} className="text-slate-400 group-hover:text-blue-500 mb-2 transition-colors" />
-                        <span className="text-xs font-bold text-slate-500 group-hover:text-blue-600 transition-colors">Tomar Foto / Subir ID</span>
+                        <span className="text-xs font-bold text-slate-500 group-hover:text-blue-600 transition-colors">{t('Tomar Foto / Subir ID')}</span>
                       </div>
                     )}
                   </div>
 
                   <div>
                     <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-3 flex items-center justify-between">
-                      <span>Captura Comprobante Domicilio</span>
-                      {formData.client_proof_address && <span className="text-emerald-600 font-black text-xs">✓ Capturado</span>}
+                      <span>{t('Captura Comprobante Domicilio')}</span>
+                      {formData.client_proof_address && <span className="text-emerald-600 font-black text-xs">{t('✓ Capturado')}</span>}
                     </label>
                     {formData.client_proof_address ? (
                       <div className="relative w-full h-36 rounded-2xl overflow-hidden border-2 border-emerald-500 bg-black group">
-                        <img src={formData.client_proof_address} alt="Comprobante" className="w-full h-full object-cover" />
+                        <img src={formData.client_proof_address} alt={t('Comprobante')} className="w-full h-full object-cover" />
                         <div className="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-2 transition-all">
-                          <button type="button" onClick={() => fileProofRef.current?.click()} className="px-3 py-1.5 bg-blue-600 text-white rounded-xl font-bold text-xs">Cambiar</button>
+                          <button type="button" onClick={() => fileProofRef.current?.click()} className="px-3 py-1.5 bg-blue-600 text-white rounded-xl font-bold text-xs">{t('Cambiar')}</button>
                           <button type="button" onClick={() => setFormData({ ...formData, client_proof_address: '' })} className="p-2 bg-rose-600 text-white rounded-xl font-bold text-xs"><Trash2 size={16} /></button>
                         </div>
                       </div>
@@ -1925,7 +2037,7 @@ const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet, orgStr
                         className="w-full h-36 rounded-2xl border-2 border-dashed border-slate-300 hover:border-blue-500 bg-slate-50/50 hover:bg-blue-50/50 flex flex-col items-center justify-center cursor-pointer transition-all group"
                       >
                         <FileText size={32} className="text-slate-400 group-hover:text-blue-500 mb-2 transition-colors" />
-                        <span className="text-xs font-bold text-slate-500 group-hover:text-blue-600 transition-colors">Tomar Foto / Subir Comprobante</span>
+                        <span className="text-xs font-bold text-slate-500 group-hover:text-blue-600 transition-colors">{t('Tomar Foto / Subir Comprobante')}</span>
                       </div>
                     )}
                   </div>
@@ -1933,14 +2045,14 @@ const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet, orgStr
 
                 <div>
                   <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-3 flex items-center justify-between">
-                    <span>Captura Selfie</span>
-                    {formData.client_selfie && <span className="text-emerald-600 font-black text-xs">✓ Capturado</span>}
+                    <span>{t('Captura Selfie')}</span>
+                    {formData.client_selfie && <span className="text-emerald-600 font-black text-xs">{t('✓ Capturado')}</span>}
                   </label>
                   {formData.client_selfie ? (
                     <div className="relative w-full h-40 rounded-2xl overflow-hidden border-2 border-emerald-500 bg-black group mx-auto md:w-2/3">
-                      <img src={formData.client_selfie} alt="Selfie" className="w-full h-full object-cover" />
+                      <img src={formData.client_selfie} alt={t('Selfie')} className="w-full h-full object-cover" />
                       <div className="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-2 transition-all">
-                        <button type="button" onClick={() => fileSelfieRef.current?.click()} className="px-3 py-1.5 bg-blue-600 text-white rounded-xl font-bold text-xs">Cambiar</button>
+                        <button type="button" onClick={() => fileSelfieRef.current?.click()} className="px-3 py-1.5 bg-blue-600 text-white rounded-xl font-bold text-xs">{t('Cambiar')}</button>
                         <button type="button" onClick={() => setFormData({ ...formData, client_selfie: '' })} className="p-2 bg-rose-600 text-white rounded-xl font-bold text-xs"><Trash2 size={16} /></button>
                       </div>
                     </div>
@@ -1950,7 +2062,7 @@ const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet, orgStr
                       className="w-full h-40 rounded-2xl border-2 border-dashed border-slate-300 hover:border-blue-500 bg-slate-50/50 hover:bg-blue-50/50 flex flex-col items-center justify-center cursor-pointer transition-all group mx-auto md:w-2/3"
                     >
                       <Camera size={32} className="text-slate-400 group-hover:text-blue-500 mb-2 transition-colors" />
-                      <span className="text-xs font-bold text-slate-500 group-hover:text-blue-600 transition-colors">Tomar Foto / Subir Selfie</span>
+                      <span className="text-xs font-bold text-slate-500 group-hover:text-blue-600 transition-colors">{t('Tomar Foto / Subir Selfie')}</span>
                     </div>
                   )}
                 </div>
@@ -1961,8 +2073,8 @@ const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet, orgStr
                       <Smartphone size={24} />
                     </div>
                     <div>
-                      <h4 className="font-black text-indigo-950 text-base">Escanear desde Teléfono Celular</h4>
-                      <p className="text-xs font-bold text-indigo-700/80">Genera un enlace o código QR para tomar las fotos directamente con la cámara de tu celular y sincronizarlas en vivo.</p>
+                      <h4 className="font-black text-indigo-950 text-base">{t('Escanear desde Teléfono Celular')}</h4>
+                      <p className="text-xs font-bold text-indigo-700/80">{t('Genera un enlace o código QR para tomar las fotos directamente con la cámara de tu celular y sincronizarlas en vivo.')}</p>
                     </div>
                   </div>
                   <button 
@@ -1970,19 +2082,19 @@ const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet, orgStr
                     onClick={() => handleStartScanSession('docs')}
                     className="shrink-0 bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-3.5 rounded-2xl font-black text-xs uppercase tracking-widest shadow-xl shadow-indigo-600/20 transition-all active:scale-95 flex items-center gap-2 justify-center"
                   >
-                    <QrCode size={18} /> Generar QR
+                    <QrCode size={18} /> {t('Generar QR')}
                   </button>
                 </div>
               </div>
 
               <div className="pt-4 border-t border-slate-100 flex justify-end gap-3">
-                <button type="button" onClick={onClose} className="px-6 py-3 font-black text-xs uppercase tracking-widest text-slate-400 hover:text-slate-600">Cancelar</button>
+                <button type="button" onClick={onClose} className="px-6 py-3 font-black text-xs uppercase tracking-widest text-slate-400 hover:text-slate-600">{t('Cancelar')}</button>
                 <button 
                   type="submit" 
                   disabled={saving} 
                   className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white px-8 py-3.5 rounded-2xl font-black text-xs uppercase tracking-widest shadow-xl shadow-blue-600/20 transition-all"
                 >
-                  {saving ? 'Guardando...' : (client ? 'Guardar Cambios' : 'Crear Cliente')}
+                  {saving ? t('Guardando...') : (client ? t('Guardar Cambios') : t('Crear Cliente'))}
                 </button>
               </div>
             </form>
@@ -2000,19 +2112,19 @@ const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet, orgStr
               </div>
 
               <div>
-                <h3 className="text-xl font-black text-slate-900">Escanear Documentos desde Móvil</h3>
-                <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mt-1">Escanea el QR o copia el enlace</p>
+                <h3 className="text-xl font-black text-slate-900">{t('Escanear Documentos desde Móvil')}</h3>
+                <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mt-1">{t('Escanea el QR o copia el enlace')}</p>
               </div>
 
               <div className="bg-slate-50 p-6 rounded-3xl border border-slate-100 space-y-4">
                 <img 
                   src={`https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(scanDeepLink)}`} 
-                  alt="QR DeepLink" 
+                  alt={t('QR DeepLink')} 
                   className="w-48 h-48 rounded-2xl border-4 border-white shadow-md mx-auto" 
                 />
                 <div className="flex items-center justify-center gap-2 text-xs font-bold text-slate-500">
                   <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                  <span>Sincronización en vivo activa...</span>
+                  <span>{t('Sincronización en vivo activa...')}</span>
                 </div>
               </div>
 
@@ -2034,12 +2146,12 @@ const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet, orgStr
                     className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-black text-[11px] uppercase tracking-widest shrink-0 transition-all flex items-center gap-1.5"
                   >
                     {copiedLink ? <Check size={14} /> : <Copy size={14} />}
-                    <span>{copiedLink ? '¡Copiado!' : 'Copiar'}</span>
+                    <span>{copiedLink ? t('¡Copiado!') : t('Copiar')}</span>
                   </button>
                 </div>
 
                 <p className="text-[11px] text-slate-400 font-bold">
-                  Abre la cámara de tu celular, apunta al código QR o pega el enlace en el navegador de tu teléfono.
+                  {t('Abre la cámara de tu celular, apunta al código QR o pega el enlace en el navegador de tu teléfono.')}
                 </p>
               </div>
 
@@ -2048,14 +2160,14 @@ const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet, orgStr
                 onClick={() => setShowScanModal(false)}
                 className="w-full bg-slate-900 hover:bg-slate-800 text-white py-3.5 rounded-2xl font-black text-xs uppercase tracking-widest transition-all"
               >
-                Entendido / Listo
+                {t('Entendido / Listo')}
               </button>
             </div>
           </div>
         )}
 
         <div className="p-5 md:p-8 bg-slate-50/50 border-t border-slate-100 flex justify-end shrink-0">
-          <button onClick={onClose} className="px-8 py-3 font-black text-[12px] uppercase tracking-widest text-slate-400 hover:text-slate-600">Cerrar</button>
+          <button onClick={onClose} className="px-8 py-3 font-black text-[12px] uppercase tracking-widest text-slate-400 hover:text-slate-600">{t('Cerrar')}</button>
         </div>
       </motion.div>
     </div>
@@ -2071,7 +2183,7 @@ const CONTRACT_STATUSES = {
 
 const NextPayBadge = ({ c }) => {
   const st = c.next_payment_status;
-  if (st === 'paid') return <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-500 text-[11px] font-black uppercase tracking-widest">Liquidado</span>;
+  if (st === 'paid') return <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-500 text-[11px] font-black uppercase tracking-widest">{t('Liquidado')}</span>;
   if (!c.next_payment_date) return <span className="text-slate-300 font-bold">—</span>;
   const date = new Date(c.next_payment_date + 'T00:00:00').toLocaleDateString('es-MX', { day: '2-digit', month: 'short', year: 'numeric' });
   const styles = {
@@ -2152,7 +2264,7 @@ const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, sessio
   return (
     <div className="space-y-8">
       <PageHeader 
-        title="Contratos" 
+        title={t('Contratos')} 
         subtitle={`${filtered.length} deals registrados`} 
       />
 
@@ -2164,7 +2276,7 @@ const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, sessio
             quickFilter === 'all' ? 'bg-slate-900 text-white shadow-lg shadow-slate-900/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>Todos los Contratos</span>
+          <span>{t('Todos los Contratos')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${quickFilter === 'all' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'}`}>{counts.total}</span>
         </button>
 
@@ -2174,7 +2286,7 @@ const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, sessio
             quickFilter === 'signed' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>Firmados</span>
+          <span>{t('Firmados')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${quickFilter === 'signed' ? 'bg-white/20 text-white' : 'bg-blue-50 text-blue-700'}`}>{counts.signed}</span>
         </button>
 
@@ -2184,7 +2296,7 @@ const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, sessio
             quickFilter === 'approved' ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>Aprobados</span>
+          <span>{t('Aprobados')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${quickFilter === 'approved' ? 'bg-white/20 text-white' : 'bg-emerald-50 text-emerald-700'}`}>{counts.approved}</span>
         </button>
 
@@ -2194,7 +2306,7 @@ const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, sessio
             quickFilter === 'pending' ? 'bg-amber-600 text-white shadow-lg shadow-amber-600/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>Pendientes</span>
+          <span>{t('Pendientes')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${quickFilter === 'pending' ? 'bg-white/20 text-white' : 'bg-amber-50 text-amber-700'}`}>{counts.pending}</span>
         </button>
 
@@ -2204,7 +2316,7 @@ const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, sessio
             quickFilter === 'rejected' ? 'bg-rose-600 text-white shadow-lg shadow-rose-600/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>No Aprobados</span>
+          <span>{t('No Aprobados')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${quickFilter === 'rejected' ? 'bg-white/20 text-white' : 'bg-rose-50 text-rose-700'}`}>{counts.rejected}</span>
         </button>
       </div>
@@ -2212,12 +2324,12 @@ const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, sessio
       {/* Advanced Filter Bar Grid */}
       <div className="bg-white p-5 rounded-[28px] border border-slate-100 shadow-sm grid grid-cols-1 md:grid-cols-5 gap-4 items-end">
         <div className="flex flex-col gap-1.5 md:col-span-2">
-          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Búsqueda por Contrato / Cliente</label>
+          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">{t('Búsqueda por Contrato / Cliente')}</label>
           <div className="relative">
             <input 
               type="text" 
               className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-10 pr-4 py-2.5 text-xs font-bold outline-none focus:border-blue-600 focus:bg-white transition-all" 
-              placeholder="Buscar por contrato o cliente..." 
+              placeholder={t('Buscar por contrato o cliente...')} 
               value={filters.search} 
               onChange={e => setFilters({...filters, search: e.target.value})} 
             />
@@ -2226,28 +2338,28 @@ const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, sessio
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Estado de Contrato</label>
+          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">{t('Estado de Contrato')}</label>
           <select 
             className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-4 py-2.5 text-xs font-bold outline-none focus:border-blue-600 focus:bg-white transition-all"
             value={filters.status} 
             onChange={e => setFilters({...filters, status: e.target.value})}
           >
-            <option value="all">Todos los estados</option>
-            <option value="signed">Firmados</option>
-            <option value="approved">Aprobados</option>
-            <option value="pending">Pendientes</option>
-            <option value="rejected">No Aprobados</option>
+            <option value="all">{t('Todos los estados')}</option>
+            <option value="signed">{t('Firmados')}</option>
+            <option value="approved">{t('Aprobados')}</option>
+            <option value="pending">{t('Pendientes')}</option>
+            <option value="rejected">{t('No Aprobados')}</option>
           </select>
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Producto</label>
+          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">{t('Producto')}</label>
           <select 
             className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-4 py-2.5 text-xs font-bold outline-none focus:border-blue-600 focus:bg-white transition-all"
             value={filters.product} 
             onChange={e => setFilters({...filters, product: e.target.value})}
           >
-            <option value="">Todos los productos</option>
+            <option value="">{t('Todos los productos')}</option>
             {uniqueProducts.map(p => (
               <option key={p} value={p}>{p}</option>
             ))}
@@ -2259,7 +2371,7 @@ const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, sessio
             onClick={() => { setQuickFilter('all'); setFilters({ search: '', status: 'all', product: '', plan: '' }); }}
             className="w-full bg-slate-100 hover:bg-slate-200 text-slate-700 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2"
           >
-            <RefreshCw size={14} /> Limpiar Filtros
+            <RefreshCw size={14} /> {t('Limpiar Filtros')}
           </button>
         </div>
       </div>
@@ -2271,24 +2383,28 @@ const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, sessio
         onToggleRow={c => setExpandedId(expandedId === rowKey(c) ? null : rowKey(c))}
         renderDetail={c => (
           <div className="grid grid-cols-2 md:grid-cols-4 gap-5">
-            <DetailItem label="Contrato" value={c.contract_number || c.upya_id} />
-            <DetailItem label="Cliente" value={c.client_name} />
-            <DetailItem label="No. Cliente" value={c.client_number} />
-            <DetailItem label="Tipo de identificación" value={c.id_type} />
-            <DetailItem label="Número de documento" value={c.document_number || c.client_external_id} />
-            <DetailItem label="Correo" value={c.email} />
-            <DetailItem label="Producto" value={c.product_name} />
-            <DetailItem label="Plan" value={c.deal_name} />
-            <DetailItem label="Fecha de registro" value={c.registration_date ? fmtDate(c.registration_date + 'T00:00:00') : ''} />
-            <DetailItem label="Próximo pago" value={c.next_payment_date ? fmtDate(c.next_payment_date + 'T00:00:00') : (c.next_payment_status === 'paid' ? 'Liquidado' : '')} />
-            <DetailItem label="Frecuencia / Cuota" value={c.repayment_frequency ? `${c.repayment_frequency} días · ${fmtMoney(c.repayment_amount)}` : ''} />
-            <DetailItem label="IMEI" value={c.imei} />
-            <DetailItem label="Estado" value={c.status} />
-            <DetailItem label="Valor total" value={fmtMoney(c.total_value)} />
-            <DetailItem label="Pagado" value={fmtMoney(c.paid_value)} />
-            <DetailItem label="Saldo" value={fmtMoney(Number(c.total_value || 0) - Number(c.paid_value || 0))} />
-            <DetailItem label="Creado por" value={c.creator_name} />
-            <DetailItem label="Última sincronización" value={fmtDate(c.synced_at)} />
+            <DetailItem label={t('Contrato')} value={c.contract_number || c.upya_id} />
+            <DetailItem label={t('Cliente')} value={c.client_name} />
+            <DetailItem label={t('No. Cliente')} value={c.client_number} />
+            <DetailItem label={t('Tipo de identificación')} value={c.id_type} />
+            <DetailItem label={t('Número de documento')} value={c.document_number || c.client_external_id} />
+            <DetailItem label={t('Correo')} value={c.email} />
+            <DetailItem label={t('Producto')} value={c.product_name} />
+            <DetailItem label={t('Plan')} value={c.deal_name} />
+            <DetailItem label={t('Próximo pago')} value={c.next_payment_date ? fmtDate(c.next_payment_date + 'T00:00:00') : (c.next_payment_status === 'paid' ? 'Liquidado' : '')} />
+            <DetailItem label={t('Fecha de inicio del contrato')} value={c.registration_date ? fmtDate(c.registration_date + 'T00:00:00') : ''} />
+            <DetailItem label={t('Fecha de vencimiento del contrato')} value={c.contract_end_date ? fmtDate(c.contract_end_date + 'T00:00:00') : ''} />
+            <DetailItem label={t('Núm. de pago')} value={c.next_installment_number ? `Pago ${c.next_installment_number}${c.installments_total ? ` de ${c.installments_total}` : ''} (${c.installments_covered || 0} cubiertos)` : (c.next_payment_status === 'paid' ? 'Liquidado' : '')} />
+            <DetailItem label={t('Monto de la quincena')} value={c.repayment_amount ? fmtMoney(c.repayment_amount) : ''} />
+            <DetailItem label={t('Estatus del celular')} value={(() => { const s = String(c.device_status || '').toLowerCase(); if (!s) return c.imei ? 'Sin datos en Trustonic' : 'Sin IMEI'; if (s.includes('bloq') || s.includes('lock')) return 'Bloqueado'; if (s.includes('activ')) return 'Activo'; return c.device_status; })()} />
+            <DetailItem label={t('Frecuencia / Cuota')} value={c.repayment_frequency ? `${c.repayment_frequency} días · ${fmtMoney(c.repayment_amount)}` : ''} />
+            <DetailItem label={t('IMEI')} value={c.imei} />
+            <DetailItem label={t('Estado')} value={c.status} />
+            <DetailItem label={t('Valor total')} value={fmtMoney(c.total_value)} />
+            <DetailItem label={t('Pagado')} value={fmtMoney(c.paid_value)} />
+            <DetailItem label={t('Saldo')} value={fmtMoney(Number(c.total_value || 0) - Number(c.paid_value || 0))} />
+            <DetailItem label={t('Creado por')} value={c.creator_name} />
+            <DetailItem label={t('Última sincronización')} value={fmtDate(c.synced_at)} />
           </div>
         )}
         render={c => (
@@ -2305,7 +2421,7 @@ const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, sessio
               <p className="font-black text-slate-900 text-sm">{c.product_name || 'N/A'}</p>
             </td>
             <td className="px-8 py-5">
-              <p className="text-[11px] text-slate-500 font-bold">{c.deal_name || 'Plan Estándar'}</p>
+              <p className="text-[11px] text-slate-500 font-bold">{c.deal_name || t('Plan Estándar')}</p>
             </td>
             <td className="px-8 py-5">
               <p className="text-[11px] text-slate-700 font-bold">{c.creator_name || '—'}</p>
@@ -2313,7 +2429,7 @@ const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, sessio
             <td className="px-8 py-5 w-48">
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-[12px] font-black text-slate-400 uppercase tracking-widest">
-                  <span>Pago: ${Number(c.paid_value || 0).toLocaleString()}</span>
+                  <span>{t('Pago: $')}{Number(c.paid_value || 0).toLocaleString()}</span>
                   <span>{Math.round((Number(c.paid_value || 0) / Number(c.total_value || 1)) * 100)}%</span>
                 </div>
                 <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden">
@@ -2331,16 +2447,16 @@ const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, sessio
               <button 
                 onClick={() => onEdit(c)} 
                 className="p-2 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-600 transition-all"
-                title="Editar contrato"
+                title={t('Editar contrato')}
               >
                 <Settings2 size={16} />
               </button>
               <button 
                 onClick={() => onSettle && onSettle(c)}
                 className="px-2.5 py-1 bg-amber-50 text-amber-700 rounded-lg font-bold text-[11px] hover:bg-amber-600 hover:text-white transition-all border border-amber-200"
-                title="Finiquitar / Liquidar Crédito Anticipadamente"
+                title={t('Finiquitar / Liquidar Crédito Anticipadamente')}
               >
-                Finiquitar
+                {t('Finiquitar')}
               </button>
               {(CONTRACT_STATUSES.SIGNED.includes((c.status || '').toUpperCase()) || c.signature_image || c.signature_data) && (
                 <a 
@@ -2348,7 +2464,7 @@ const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, sessio
                   target="_blank" 
                   rel="noopener noreferrer"
                   className="p-2 rounded-lg hover:bg-emerald-50 text-emerald-500 hover:text-emerald-700 transition-all"
-                  title="Ver documento firmado"
+                  title={t('Ver documento firmado')}
                 >
                   <FileText size={16} />
                 </a>
@@ -2359,7 +2475,7 @@ const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, sessio
                   onClick={() => onSign(c)}
                   className="px-3 py-1.5 bg-blue-50 text-blue-600 rounded-lg font-black text-[11px] uppercase tracking-widest hover:bg-blue-600 hover:text-white transition-all border border-blue-100"
                 >
-                  Firmar
+                  {t('Firmar')}
                 </button>
               )}
             </td>
@@ -2376,12 +2492,12 @@ const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, sessio
             </div>
             <div className="pt-4 border-t border-slate-50 space-y-3">
               <div className="flex justify-between text-sm">
-                <span className="text-slate-400 font-bold">Producto:</span>
+                <span className="text-slate-400 font-bold">{t('Producto:')}</span>
                 <span className="font-black text-slate-800">{c.product_name || 'N/A'}</span>
               </div>
               <div className="space-y-1">
                 <div className="flex justify-between text-[11px] font-black text-slate-400 uppercase tracking-widest">
-                  <span>Pago: ${Number(c.paid_value || 0).toLocaleString()}</span>
+                  <span>{t('Pago: $')}{Number(c.paid_value || 0).toLocaleString()}</span>
                   <span>{Math.round((Number(c.paid_value || 0) / Number(c.total_value || 1)) * 100)}%</span>
                 </div>
                 <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
@@ -2391,10 +2507,10 @@ const ContractsView = ({ contracts = [], onNew, onEdit, onSign, onSettle, sessio
               <div className="flex justify-end gap-2 pt-2">
                 <button onClick={() => onEdit(c)} className="p-2.5 rounded-lg bg-slate-50 text-slate-400 hover:text-slate-600"><Settings2 size={16} /></button>
                 {(CONTRACT_STATUSES.SIGNED.includes((c.status || '').toUpperCase()) || c.signature_image || c.signature_data) && (
-                  <a href={c.contract_number && c.contract_number.endsWith('.pdf') ? `https://bantos.cloud/signed-contracts/${c.contract_number}` : `/datacenter-api/backoffice/contracts/${c.upya_id}/pdf?tenantId=${session?.tenantId}`} target="_blank" rel="noopener noreferrer" className="p-2.5 rounded-lg bg-emerald-50 text-emerald-500 hover:bg-emerald-100 transition-all" title="Ver documento firmado"><FileText size={16} /></a>
+                  <a href={c.contract_number && c.contract_number.endsWith('.pdf') ? `https://bantos.cloud/signed-contracts/${c.contract_number}` : `/datacenter-api/backoffice/contracts/${c.upya_id}/pdf?tenantId=${session?.tenantId}`} target="_blank" rel="noopener noreferrer" className="p-2.5 rounded-lg bg-emerald-50 text-emerald-500 hover:bg-emerald-100 transition-all" title={t('Ver documento firmado')}><FileText size={16} /></a>
                 )}
                 {!CONTRACT_STATUSES.SIGNED.includes((c.status || '').toUpperCase()) && !c.signature_image && !c.signature_data && (
-                  <button onClick={() => onSign(c)} className="px-4 py-2 bg-blue-50 text-blue-600 rounded-lg font-black text-[11px] uppercase tracking-widest border border-blue-100">Firmar</button>
+                  <button onClick={() => onSign(c)} className="px-4 py-2 bg-blue-50 text-blue-600 rounded-lg font-black text-[11px] uppercase tracking-widest border border-blue-100">{t('Firmar')}</button>
                 )}
               </div>
             </div>
@@ -2532,8 +2648,8 @@ const ContractModal = ({ isOpen, onClose, onSave, contract, clients = [], produc
         <div className="p-5 md:p-8 border-b border-slate-50 flex items-center justify-between bg-slate-50/50">
           <div className="flex items-center gap-6">
             <div>
-              <h2 className="text-2xl font-black text-slate-800 tracking-tight">{contract ? `Editar Contrato` : 'Nuevo Contrato'}</h2>
-              <p className="text-sm font-bold text-slate-400 uppercase tracking-widest mt-1">Gestión de Deal / Suscripción</p>
+              <h2 className="text-2xl font-black text-slate-800 tracking-tight">{contract ? `Editar Contrato` : t('Nuevo Contrato')}</h2>
+              <p className="text-sm font-bold text-slate-400 uppercase tracking-widest mt-1">{t('Gestión de Deal / Suscripción')}</p>
             </div>
             
             {!contract && (
@@ -2542,13 +2658,13 @@ const ContractModal = ({ isOpen, onClose, onSave, contract, clients = [], produc
                   onClick={() => setActiveMode('form')}
                   className={`px-4 py-2 rounded-xl font-black text-[11px] uppercase tracking-widest transition-all ${activeMode === 'form' ? 'bg-slate-900 text-white' : 'text-slate-400 hover:text-slate-600'}`}
                 >
-                  Formulario
+                  {t('Formulario')}
                 </button>
                 <button 
                   onClick={() => setActiveMode('import')}
                   className={`px-4 py-2 rounded-xl font-black text-[11px] uppercase tracking-widest transition-all ${activeMode === 'import' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-600'}`}
                 >
-                  Importar & Firmar
+                  {t('Importar & Firmar')}
                 </button>
               </div>
             )}
@@ -2560,14 +2676,14 @@ const ContractModal = ({ isOpen, onClose, onSave, contract, clients = [], produc
                   onClick={() => window.open(`/datacenter-api/backoffice/contracts/${contract.upya_id}/pdf?tenantId=${tenantId}`, '_blank')}
                   className="p-3 bg-white rounded-2xl text-blue-600 hover:text-blue-800 hover:shadow-md transition-all border border-blue-100 flex items-center gap-2 font-black text-[12px] uppercase tracking-widest"
                 >
-                  <Printer size={20} /> Imprimir
+                  <Printer size={20} /> {t('Imprimir')}
                 </button>
                 
                 <button 
                   onClick={() => onOpenPayment({ ...contract, ...formData })}
                   className="p-3 bg-emerald-600 text-white rounded-2xl hover:bg-emerald-700 hover:shadow-lg transition-all border border-emerald-500 flex items-center gap-2 font-black text-[12px] uppercase tracking-widest"
                 >
-                  <CreditCard size={20} /> Pagar
+                  <CreditCard size={20} /> {t('Pagar')}
                 </button>
               </div>
             )}
@@ -2581,20 +2697,20 @@ const ContractModal = ({ isOpen, onClose, onSave, contract, clients = [], produc
               <motion.div key="form" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }} className="space-y-10">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-10">
                   <div className="space-y-6">
-                    <h3 className="text-[12px] font-black text-blue-600 uppercase tracking-[0.2em] flex items-center gap-2"><Users size={14} /> Información del Cliente</h3>
+                    <h3 className="text-[12px] font-black text-blue-600 uppercase tracking-[0.2em] flex items-center gap-2"><Users size={14} /> {t('Información del Cliente')}</h3>
                     <div className="space-y-1.5">
-                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">CLIENTE</label>
+                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('CLIENTE')}</label>
                       <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.client_id || ''} onChange={e => setFormData({...formData, client_id: e.target.value})}>
-                        <option value="">Seleccionar cliente...</option>
+                        <option value="">{t('Seleccionar cliente...')}</option>
                         {(clients || []).map(c => <option key={c.upya_id || c.id} value={c.upya_id}>{c.name} ({c.client_number || c.upya_id})</option>)}
                       </select>
                     </div>
                     <div className="space-y-1.5">
-                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Número de Documento</label>
-                      <input type="text" placeholder="Ej. 0000111122223" className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.document_number || ''} onChange={e => setFormData({...formData, document_number: e.target.value})} />
+                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Número de Documento')}</label>
+                      <input type="text" placeholder={t('Ej. 0000111122223')} className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.document_number || ''} onChange={e => setFormData({...formData, document_number: e.target.value})} />
                     </div>
                     <div className="space-y-1.5">
-                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Estado del Contrato</label>
+                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Estado del Contrato')}</label>
                       <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.status || ''} onChange={e => setFormData({...formData, status: e.target.value})}>
                         {[
                           { val: 'Signed', lab: 'Signed' },
@@ -2610,13 +2726,13 @@ const ContractModal = ({ isOpen, onClose, onSave, contract, clients = [], produc
                   </div>
 
                   <div className="space-y-6">
-                    <h3 className="text-[12px] font-black text-emerald-600 uppercase tracking-[0.2em] flex items-center gap-2"><CreditCard size={14} /> Detalles del Plan & Producto</h3>
+                    <h3 className="text-[12px] font-black text-emerald-600 uppercase tracking-[0.2em] flex items-center gap-2"><CreditCard size={14} /> {t('Detalles del Plan & Producto')}</h3>
                     <div className="space-y-1.5">
-                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">PRODUCTO</label>
+                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('PRODUCTO')}</label>
                       <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-emerald-500 outline-none transition-all text-base" value={formData.product_name || ''} onChange={e => setFormData({...formData, product_name: e.target.value})}>
-                        <option value="">Seleccionar producto...</option>
+                        <option value="">{t('Seleccionar producto...')}</option>
                         {(products || []).map(p => (
-                          <option key={p.id || p.upya_id} value={p.name}>{p.name} ({p.category || 'General'})</option>
+                          <option key={p.id || p.upya_id} value={p.name}>{p.name} ({p.category || t('General')})</option>
                         ))}
                         {formData.product_name && !(products || []).some(p => p.name === formData.product_name) && (
                           <option value={formData.product_name}>{formData.product_name}</option>
@@ -2624,9 +2740,9 @@ const ContractModal = ({ isOpen, onClose, onSave, contract, clients = [], produc
                       </select>
                     </div>
                     <div className="space-y-1.5">
-                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">PLAN</label>
+                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('PLAN')}</label>
                       <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-emerald-500 outline-none transition-all text-base" value={formData.deal_name || ''} onChange={e => setFormData({...formData, deal_name: e.target.value})}>
-                        <option value="">Seleccionar plan...</option>
+                        <option value="">{t('Seleccionar plan...')}</option>
                         {(paymentPlans || []).map(p => (
                           <option key={p.upya_id || p.id} value={p.name}>{p.name} ({p.type})</option>
                         ))}
@@ -2640,54 +2756,54 @@ const ContractModal = ({ isOpen, onClose, onSave, contract, clients = [], produc
 
                 <div className="bg-slate-50 p-8 rounded-[40px] border border-slate-100 grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-5 md:p-8">
                   <div className="space-y-1.5">
-                    <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Valor Total del Contrato</label>
+                    <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Valor Total del Contrato')}</label>
                     <input type="number" className="w-full bg-white border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.total_value || 0} onChange={e => setFormData({...formData, total_value: e.target.value})} />
                   </div>
                   <div className="space-y-1.5">
-                    <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Monto Pagado a la Fecha</label>
+                    <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Monto Pagado a la Fecha')}</label>
                     <input type="number" className="w-full bg-white border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.paid_value || 0} onChange={e => setFormData({...formData, paid_value: e.target.value})} />
                   </div>
                 </div>
 
                 <div className="bg-blue-50/40 p-8 rounded-[40px] border border-blue-100 space-y-5">
-                  <h3 className="text-[12px] font-black text-blue-600 uppercase tracking-[0.2em] flex items-center gap-2"><Calendar size={14} /> Calendario de pagos</h3>
+                  <h3 className="text-[12px] font-black text-blue-600 uppercase tracking-[0.2em] flex items-center gap-2"><Calendar size={14} /> {t('Calendario de pagos')}</h3>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-5">
                     <div className="space-y-1.5">
-                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Fecha de registro</label>
+                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Fecha de registro')}</label>
                       <input type="date" className="w-full bg-white border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={(formData.registration_date || '').slice(0, 10)} onChange={e => setFormData({...formData, registration_date: e.target.value})} />
                     </div>
                     <div className="space-y-1.5">
-                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Enganche</label>
+                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Enganche')}</label>
                       <input type="number" min="0" className="w-full bg-white border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.upfront_payment ?? ''} onChange={e => setFormData({...formData, upfront_payment: e.target.value})} />
                     </div>
                     <div className="space-y-1.5">
-                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Frecuencia de pago (días)</label>
+                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Frecuencia de pago (días)')}</label>
                       <input type="number" min="1" className="w-full bg-white border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.repayment_frequency ?? ''} onChange={e => setFormData({...formData, repayment_frequency: e.target.value})} />
                     </div>
                     <div className="space-y-1.5">
-                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Cuota por periodo</label>
+                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Cuota por periodo')}</label>
                       <input type="number" min="0" className="w-full bg-white border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.repayment_amount ?? ''} onChange={e => setFormData({...formData, repayment_amount: e.target.value})} />
                     </div>
                   </div>
-                  <p className="text-[11px] font-bold text-slate-400 ml-1">Al cambiar el plan, la frecuencia, el enganche y la cuota se toman del nuevo plan. Con estos datos se calcula la fecha de próximo pago (calendario fijo desde la fecha de registro).</p>
+                  <p className="text-[11px] font-bold text-slate-400 ml-1">{t('Al cambiar el plan, la frecuencia, el enganche y la cuota se toman del nuevo plan. Con estos datos se calcula la fecha de próximo pago (calendario fijo desde la fecha de registro).')}</p>
                 </div>
 
                 <div className="space-y-6">
-                  <h3 className="text-[12px] font-black text-blue-600 uppercase tracking-[0.2em] flex items-center gap-2"><PenTool size={14} /> Firma Digital del Contrato</h3>
+                  <h3 className="text-[12px] font-black text-blue-600 uppercase tracking-[0.2em] flex items-center gap-2"><PenTool size={14} /> {t('Firma Digital del Contrato')}</h3>
                   
                   {contract && contract.signature_image ? (
                     <div className="bg-emerald-50 border-2 border-emerald-100 rounded-[32px] p-10 flex flex-col items-center gap-6 relative overflow-hidden">
-                      <div className="absolute top-4 right-4 bg-emerald-500 text-white px-3 py-1 rounded-full text-[8px] font-black uppercase tracking-widest shadow-lg shadow-emerald-500/20">Verificada</div>
+                      <div className="absolute top-4 right-4 bg-emerald-500 text-white px-3 py-1 rounded-full text-[8px] font-black uppercase tracking-widest shadow-lg shadow-emerald-500/20">{t('Verificada')}</div>
                       <div className="w-20 h-20 bg-white rounded-full flex items-center justify-center shadow-sm border border-emerald-100">
                         <ShieldCheck size={40} className="text-emerald-500" />
                       </div>
                       <div className="text-center space-y-2">
-                        <p className="text-sm font-black text-emerald-900 uppercase tracking-tight">Firma Protegida e Inmutable</p>
-                        <p className="text-[12px] font-bold text-emerald-600/60 uppercase tracking-widest">Registrada digitalmente el {new Date(contract.created_at || Date.now()).toLocaleDateString()}</p>
+                        <p className="text-sm font-black text-emerald-900 uppercase tracking-tight">{t('Firma Protegida e Inmutable')}</p>
+                        <p className="text-[12px] font-bold text-emerald-600/60 uppercase tracking-widest">{t('Registrada digitalmente el')} {new Date(contract.created_at || Date.now()).toLocaleDateString()}</p>
                       </div>
-                      <img src={contract.signature_image} alt="Firma guardada" className="max-h-32 opacity-90 mix-blend-multiply transition-all hover:scale-105" />
+                      <img src={contract.signature_image} alt={t('Firma guardada')} className="max-h-32 opacity-90 mix-blend-multiply transition-all hover:scale-105" />
                       <div className="pt-4 border-t border-emerald-100 w-full text-center">
-                        <p className="text-[11px] text-emerald-700/50 font-bold uppercase tracking-widest italic">Esta firma es parte integral del documento y no puede ser modificada</p>
+                        <p className="text-[11px] text-emerald-700/50 font-bold uppercase tracking-widest italic">{t('Esta firma es parte integral del documento y no puede ser modificada')}</p>
                       </div>
                     </div>
                   ) : (
@@ -2703,14 +2819,14 @@ const ContractModal = ({ isOpen, onClose, onSave, contract, clients = [], produc
                             type="button"
                             onClick={handleClearSignature}
                             className="p-3 bg-slate-900 text-white rounded-2xl hover:bg-black transition-all shadow-lg active:scale-95"
-                            title="Limpiar firma"
+                            title={t('Limpiar firma')}
                           >
                             <RefreshCw size={16} />
                           </button>
                         </div>
                       </div>
                       <p className="text-[12px] font-bold text-slate-400 text-center uppercase tracking-widest">
-                        {contract ? 'Añade la firma para actualizar el contrato firmado' : 'Al firmar aquí, se generará un documento .docx basado en el formulario'}
+                        {contract ? t('Añade la firma para actualizar el contrato firmado') : t('Al firmar aquí, se generará un documento .docx basado en el formulario')}
                       </p>
                     </div>
                   )}
@@ -2720,18 +2836,18 @@ const ContractModal = ({ isOpen, onClose, onSave, contract, clients = [], produc
               <motion.div key="import" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }} className="space-y-8">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-10">
                   <div className="space-y-6">
-                    <h3 className="text-[12px] font-black text-blue-600 uppercase tracking-[0.2em] flex items-center gap-2"><Upload size={14} /> Importación de Documento</h3>
+                    <h3 className="text-[12px] font-black text-blue-600 uppercase tracking-[0.2em] flex items-center gap-2"><Upload size={14} /> {t('Importación de Documento')}</h3>
                     
                     <div className="space-y-1.5">
-                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Cliente Asociado</label>
+                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Cliente Asociado')}</label>
                       <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base appearance-none" value={formData.client_id || ''} onChange={e => setFormData({...formData, client_id: e.target.value})}>
-                        <option value="">Seleccionar cliente...</option>
+                        <option value="">{t('Seleccionar cliente...')}</option>
                         {(clients || []).map(c => <option key={c.upya_id} value={c.upya_id}>{c.name} ({c.client_number})</option>)}
                       </select>
                     </div>
 
                     <div className="space-y-1.5">
-                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Documento (.docx o .pdf)</label>
+                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Documento (.docx o .pdf)')}</label>
                       <div 
                         onClick={() => fileInputRef.current?.click()}
                         className={`w-full aspect-video border-2 border-dashed rounded-[32px] flex flex-col items-center justify-center gap-4 transition-all cursor-pointer ${selectedFile ? 'border-emerald-200 bg-emerald-50/30' : 'border-slate-200 bg-slate-50/50 hover:bg-slate-50 hover:border-blue-300'}`}
@@ -2742,15 +2858,15 @@ const ContractModal = ({ isOpen, onClose, onSave, contract, clients = [], produc
                             <div className="p-4 bg-emerald-100 text-emerald-600 rounded-2xl shadow-sm"><FileText size={32} /></div>
                             <div className="text-center px-6">
                               <p className="text-base font-black text-slate-800 line-clamp-1">{selectedFile.name}</p>
-                              <p className="text-[12px] font-bold text-emerald-600 uppercase tracking-widest mt-1">Archivo Listo</p>
+                              <p className="text-[12px] font-bold text-emerald-600 uppercase tracking-widest mt-1">{t('Archivo Listo')}</p>
                             </div>
                           </>
                         ) : (
                           <>
                             <div className="p-4 bg-white text-slate-300 rounded-2xl shadow-sm border border-slate-100"><Upload size={32} /></div>
                             <div className="text-center">
-                              <p className="text-base font-black text-slate-800">Seleccionar Documento</p>
-                              <p className="text-[12px] font-bold text-slate-400 uppercase tracking-widest mt-1">O arrastra el archivo aquí</p>
+                              <p className="text-base font-black text-slate-800">{t('Seleccionar Documento')}</p>
+                              <p className="text-[12px] font-bold text-slate-400 uppercase tracking-widest mt-1">{t('O arrastra el archivo aquí')}</p>
                             </div>
                           </>
                         )}
@@ -2760,19 +2876,19 @@ const ContractModal = ({ isOpen, onClose, onSave, contract, clients = [], produc
 
                   <div className="space-y-10">
                     <div className="space-y-6">
-                      <h3 className="text-[12px] font-black text-blue-600 uppercase tracking-[0.2em] flex items-center gap-2"><PenTool size={14} /> Firma del Cliente</h3>
+                      <h3 className="text-[12px] font-black text-blue-600 uppercase tracking-[0.2em] flex items-center gap-2"><PenTool size={14} /> {t('Firma del Cliente')}</h3>
                       
                       {contract && contract.signature_image ? (
                         <div className="bg-emerald-50 border-2 border-emerald-100 rounded-[32px] p-10 flex flex-col items-center gap-6 relative overflow-hidden">
-                          <div className="absolute top-4 right-4 bg-emerald-500 text-white px-3 py-1 rounded-full text-[8px] font-black uppercase tracking-widest shadow-lg shadow-emerald-500/20">Verificada</div>
+                          <div className="absolute top-4 right-4 bg-emerald-500 text-white px-3 py-1 rounded-full text-[8px] font-black uppercase tracking-widest shadow-lg shadow-emerald-500/20">{t('Verificada')}</div>
                           <div className="w-20 h-20 bg-white rounded-full flex items-center justify-center shadow-sm border border-emerald-100">
                             <ShieldCheck size={40} className="text-emerald-500" />
                           </div>
                           <div className="text-center space-y-2">
-                            <p className="text-sm font-black text-emerald-900 uppercase tracking-tight">Firma Protegida e Inmutable</p>
-                            <p className="text-[12px] font-bold text-emerald-600/60 uppercase tracking-widest">Vinculada al documento importado</p>
+                            <p className="text-sm font-black text-emerald-900 uppercase tracking-tight">{t('Firma Protegida e Inmutable')}</p>
+                            <p className="text-[12px] font-bold text-emerald-600/60 uppercase tracking-widest">{t('Vinculada al documento importado')}</p>
                           </div>
-                          <img src={contract.signature_image} alt="Firma actual" className="max-h-32 mix-blend-multiply opacity-90 transition-all hover:scale-105" />
+                          <img src={contract.signature_image} alt={t('Firma actual')} className="max-h-32 mix-blend-multiply opacity-90 transition-all hover:scale-105" />
                         </div>
                       ) : (
                         <div className="bg-slate-50 border-2 border-slate-100 rounded-[32px] p-2 relative group overflow-hidden">
@@ -2785,19 +2901,19 @@ const ContractModal = ({ isOpen, onClose, onSave, contract, clients = [], produc
                             <button 
                               onClick={handleClearSignature}
                               className="p-3 bg-slate-900 text-white rounded-2xl hover:bg-black transition-all shadow-lg active:scale-95"
-                              title="Limpiar firma"
+                              title={t('Limpiar firma')}
                             >
                               <RefreshCw size={16} />
                             </button>
                           </div>
                           <div className="absolute top-6 left-6 pointer-events-none">
-                            <p className="text-[11px] font-black text-slate-300 uppercase tracking-widest">Área de firma digital</p>
+                            <p className="text-[11px] font-black text-slate-300 uppercase tracking-widest">{t('Área de firma digital')}</p>
                           </div>
                         </div>
                       )}
                       <div className="flex items-center gap-3 justify-center text-[12px] font-black text-slate-400 uppercase tracking-widest bg-slate-50 py-3 rounded-2xl border border-slate-100">
                         <ShieldCheck size={14} className="text-emerald-500" />
-                        <span>Sello digital seguro Bantos Sign</span>
+                        <span>{t('Sello digital seguro Bantos Sign')}</span>
                       </div>
                     </div>
                   </div>
@@ -2808,15 +2924,15 @@ const ContractModal = ({ isOpen, onClose, onSave, contract, clients = [], produc
           
           {contract && contractPayments.length > 0 && (
             <div className="mt-8 pt-8 border-t border-slate-100">
-              <h3 className="text-[12px] font-black text-blue-600 uppercase tracking-[0.2em] mb-4 flex items-center gap-2"><CreditCard size={14} /> Historial de Pagos</h3>
+              <h3 className="text-[12px] font-black text-blue-600 uppercase tracking-[0.2em] mb-4 flex items-center gap-2"><CreditCard size={14} /> {t('Historial de Pagos')}</h3>
               <div className="bg-slate-50 border border-slate-100 rounded-3xl overflow-hidden">
                 <table className="w-full text-left text-sm">
                   <thead className="bg-slate-100/50 text-[10px] uppercase font-black tracking-widest text-slate-400">
                     <tr>
-                      <th className="p-4">Fecha</th>
-                      <th className="p-4">Monto</th>
-                      <th className="p-4">Método</th>
-                      <th className="p-4">Estado</th>
+                      <th className="p-4">{t('Fecha')}</th>
+                      <th className="p-4">{t('Monto')}</th>
+                      <th className="p-4">{t('Método')}</th>
+                      <th className="p-4">{t('Estado')}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -2837,7 +2953,7 @@ const ContractModal = ({ isOpen, onClose, onSave, contract, clients = [], produc
                             payment.status === 'Failed' ? 'bg-red-100 text-red-700' : 
                             'bg-amber-100 text-amber-700'
                           }`}>
-                            {payment.status === 'Paid' ? 'Aprobado' : payment.status === 'Failed' ? 'Fallido' : 'Pendiente'}
+                            {payment.status === 'Paid' ? t('Aprobado') : payment.status === 'Failed' ? t('Fallido') : t('Pendiente')}
                           </span>
                         </td>
                       </tr>
@@ -2850,12 +2966,12 @@ const ContractModal = ({ isOpen, onClose, onSave, contract, clients = [], produc
         </div>
 
         <div className="p-5 md:p-8 border-t border-slate-50 bg-slate-50/50 flex justify-end gap-4">
-          <button onClick={onClose} className="px-8 py-4 rounded-2xl font-black text-sm uppercase tracking-widest text-slate-400 hover:text-slate-600 transition-all">Cancelar</button>
+          <button onClick={onClose} className="px-8 py-4 rounded-2xl font-black text-sm uppercase tracking-widest text-slate-400 hover:text-slate-600 transition-all">{t('Cancelar')}</button>
           <button 
             onClick={handleLocalSave} 
             className={`px-10 py-4 rounded-2xl font-black text-sm uppercase tracking-widest transition-all active:scale-95 shadow-lg ${activeMode === 'import' ? 'bg-blue-600 text-white hover:bg-blue-700 shadow-blue-600/20' : 'bg-slate-900 text-white hover:bg-black shadow-slate-900/20'}`}
           >
-            {activeMode === 'import' ? 'Firmar & Importar' : (contract ? 'Guardar Cambios' : 'Crear Contrato')}
+            {activeMode === 'import' ? t('Firmar & Importar') : (contract ? t('Guardar Cambios') : t('Crear Contrato'))}
           </button>
         </div>
       </motion.div>
@@ -2906,16 +3022,16 @@ const SignatureModal = ({ isOpen, onClose, contract, onSave }) => {
       <motion.div initial={{ opacity: 0, scale: 0.9, y: 20 }} animate={{ opacity: 1, scale: 1, y: 0 }} className="bg-white rounded-[40px] shadow-2xl w-full max-w-2xl border border-slate-100 overflow-hidden">
         <div className="p-5 md:p-8 border-b border-slate-50 flex items-center justify-between">
           <div>
-            <h2 className="text-2xl font-black text-slate-800 tracking-tight">Firmar Contrato</h2>
-            <p className="text-sm font-bold text-slate-400 uppercase tracking-widest mt-1">Ref: {contract?.contract_number || contract?.upya_id}</p>
+            <h2 className="text-2xl font-black text-slate-800 tracking-tight">{t('Firmar Contrato')}</h2>
+            <p className="text-sm font-bold text-slate-400 uppercase tracking-widest mt-1">{t('Ref:')} {contract?.contract_number || contract?.upya_id}</p>
           </div>
           <button onClick={onClose} className="p-3 bg-slate-50 rounded-2xl text-slate-400 hover:text-slate-600 transition-all"><X size={20} /></button>
         </div>
 
         <div className="p-10 space-y-8 text-center">
           <div className="space-y-3">
-            <h3 className="text-base font-black text-slate-800 uppercase tracking-widest">Dibuja tu firma en el recuadro</h3>
-            <p className="text-sm text-slate-400 font-bold max-w-sm mx-auto">Al firmar este documento, aceptas los términos y condiciones del contrato de crédito de Bantos.</p>
+            <h3 className="text-base font-black text-slate-800 uppercase tracking-widest">{t('Dibuja tu firma en el recuadro')}</h3>
+            <p className="text-sm text-slate-400 font-bold max-w-sm mx-auto">{t('Al firmar este documento, aceptas los términos y condiciones del contrato de crédito de Bantos.')}</p>
           </div>
 
           <div className="relative group">
@@ -2925,7 +3041,7 @@ const SignatureModal = ({ isOpen, onClose, contract, onSave }) => {
               <button 
                 onClick={handleClear}
                 className="absolute bottom-6 right-6 p-3 bg-slate-900 text-white rounded-2xl hover:bg-black transition-all shadow-lg active:scale-95"
-                title="Limpiar firma"
+                title={t('Limpiar firma')}
               >
                 <RefreshCw size={16} />
               </button>
@@ -2934,13 +3050,13 @@ const SignatureModal = ({ isOpen, onClose, contract, onSave }) => {
 
           <div className="flex items-center gap-3 justify-center text-[12px] font-black text-slate-400 uppercase tracking-widest">
             <ShieldCheck size={14} className="text-emerald-500" />
-            <span>Firma digital segura y encriptada</span>
+            <span>{t('Firma digital segura y encriptada')}</span>
           </div>
         </div>
 
         <div className="p-5 md:p-8 border-t border-slate-50 bg-slate-50/50 flex justify-end gap-4">
-          <button onClick={onClose} className="px-8 py-4 rounded-2xl font-black text-sm uppercase tracking-widest text-slate-400 hover:text-slate-600 transition-all">Cancelar</button>
-          <button onClick={handleSign} className="px-10 py-4 bg-blue-600 text-white rounded-2xl font-black text-sm uppercase tracking-widest hover:bg-blue-700 hover:shadow-xl transition-all active:scale-95 shadow-lg shadow-blue-600/20">Confirmar Firma</button>
+          <button onClick={onClose} className="px-8 py-4 rounded-2xl font-black text-sm uppercase tracking-widest text-slate-400 hover:text-slate-600 transition-all">{t('Cancelar')}</button>
+          <button onClick={handleSign} className="px-10 py-4 bg-blue-600 text-white rounded-2xl font-black text-sm uppercase tracking-widest hover:bg-blue-700 hover:shadow-xl transition-all active:scale-95 shadow-lg shadow-blue-600/20">{t('Confirmar Firma')}</button>
         </div>
       </motion.div>
     </div>
@@ -2972,6 +3088,17 @@ const PaymentsView = ({ payments = [], onEdit, onCreate, session }) => {
     method: ''
   });
   const [quickFilter, setQuickFilter] = useState('all');
+  const [expandedId, setExpandedId] = useState(null);
+  const rowKey = (p) => p.id || p.upya_id;
+  const fmtMoney = (v) => `$${Number(v || 0).toLocaleString('es-MX', { minimumFractionDigits: 2 })}`;
+  const fmtDay = (v) => { if (!v) return '—'; const s = String(v); const d = new Date(s.endsWith('Z') ? s.slice(0, -1) : s); return isNaN(d) ? '—' : d.toLocaleDateString('es-MX', { day: '2-digit', month: 'short', year: 'numeric' }); };
+  const fmtDateTime = (v) => { if (!v) return '—'; const s = String(v); const d = new Date(s.endsWith('Z') ? s.slice(0, -1) : s); return isNaN(d) ? '—' : d.toLocaleString('es-MX', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }); };
+  const DetailItem = ({ label, value }) => (
+    <div>
+      <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">{label}</p>
+      <p className="text-sm font-bold text-blue-600 mt-0.5 break-all">{value || '—'}</p>
+    </div>
+  );
 
   const safePayments = Array.isArray(payments) ? payments : [];
 
@@ -3015,14 +3142,14 @@ const PaymentsView = ({ payments = [], onEdit, onCreate, session }) => {
   return (
     <div className="space-y-8">
       <PageHeader 
-        title="Pagos" 
+        title={t('Pagos')} 
         subtitle={`${filtered.length} transacciones registradas`} 
         action={
           <button 
             onClick={onCreate} 
             className="flex items-center gap-3 bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-2xl font-black text-xs uppercase tracking-widest shadow-xl shadow-blue-600/20 transition-all active:scale-95"
           >
-            <Plus size={16} /> Nuevo Pago
+            <Plus size={16} /> {t('Nuevo Pago')}
           </button>
         }
       />
@@ -3035,7 +3162,7 @@ const PaymentsView = ({ payments = [], onEdit, onCreate, session }) => {
             quickFilter === 'all' ? 'bg-slate-900 text-white shadow-lg shadow-slate-900/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>Todos los Pagos</span>
+          <span>{t('Todos los Pagos')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${quickFilter === 'all' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'}`}>{counts.total}</span>
         </button>
 
@@ -3045,7 +3172,7 @@ const PaymentsView = ({ payments = [], onEdit, onCreate, session }) => {
             quickFilter === 'accepted' ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>Aceptados</span>
+          <span>{t('Aceptados')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${quickFilter === 'accepted' ? 'bg-white/20 text-white' : 'bg-emerald-50 text-emerald-700'}`}>{counts.accepted}</span>
         </button>
 
@@ -3055,7 +3182,7 @@ const PaymentsView = ({ payments = [], onEdit, onCreate, session }) => {
             quickFilter === 'unassigned' ? 'bg-amber-600 text-white shadow-lg shadow-amber-600/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>No Asignados</span>
+          <span>{t('No Asignados')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${quickFilter === 'unassigned' ? 'bg-white/20 text-white' : 'bg-amber-50 text-amber-700'}`}>{counts.unassigned}</span>
         </button>
 
@@ -3065,7 +3192,7 @@ const PaymentsView = ({ payments = [], onEdit, onCreate, session }) => {
             quickFilter === 'failed' ? 'bg-rose-600 text-white shadow-lg shadow-rose-600/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>Fallados</span>
+          <span>{t('Fallados')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${quickFilter === 'failed' ? 'bg-white/20 text-white' : 'bg-rose-50 text-rose-700'}`}>{counts.failed}</span>
         </button>
       </div>
@@ -3073,12 +3200,12 @@ const PaymentsView = ({ payments = [], onEdit, onCreate, session }) => {
       {/* Advanced Filter Bar Grid */}
       <div className="bg-white p-5 rounded-[28px] border border-slate-100 shadow-sm grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
         <div className="flex flex-col gap-1.5 md:col-span-2">
-          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Búsqueda por Cliente / Contrato / ID</label>
+          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">{t('Búsqueda por Cliente / Contrato / ID')}</label>
           <div className="relative">
             <input 
               type="text" 
               className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-10 pr-4 py-2.5 text-xs font-bold outline-none focus:border-blue-600 focus:bg-white transition-all" 
-              placeholder="Buscar pago..." 
+              placeholder={t('Buscar pago...')} 
               value={filters.search} 
               onChange={e => setFilters({...filters, search: e.target.value})} 
             />
@@ -3087,16 +3214,16 @@ const PaymentsView = ({ payments = [], onEdit, onCreate, session }) => {
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Estado de Pago</label>
+          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">{t('Estado de Pago')}</label>
           <select 
             className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-4 py-2.5 text-xs font-bold outline-none focus:border-blue-600 focus:bg-white transition-all"
             value={filters.status} 
             onChange={e => setFilters({...filters, status: e.target.value})}
           >
-            <option value="all">Todos los estados</option>
-            <option value="accepted">Aceptados</option>
-            <option value="unassigned">No Asignados</option>
-            <option value="failed">Fallados</option>
+            <option value="all">{t('Todos los estados')}</option>
+            <option value="accepted">{t('Aceptados')}</option>
+            <option value="unassigned">{t('No Asignados')}</option>
+            <option value="failed">{t('Fallados')}</option>
           </select>
         </div>
 
@@ -3105,7 +3232,7 @@ const PaymentsView = ({ payments = [], onEdit, onCreate, session }) => {
             onClick={() => { setQuickFilter('all'); setFilters({ search: '', status: 'all', method: '' }); }}
             className="w-full bg-slate-100 hover:bg-slate-200 text-slate-700 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2"
           >
-            <RefreshCw size={14} /> Limpiar Filtros
+            <RefreshCw size={14} /> {t('Limpiar Filtros')}
           </button>
         </div>
       </div>
@@ -3113,6 +3240,35 @@ const PaymentsView = ({ payments = [], onEdit, onCreate, session }) => {
       <Table 
         cols={['Fecha', 'Contrato', 'Cliente', 'Monto', 'Método', 'Registrado por', 'Estado', 'Acciones']} 
         rows={filtered} 
+        isExpanded={p => expandedId === rowKey(p)}
+        onToggleRow={p => setExpandedId(expandedId === rowKey(p) ? null : rowKey(p))}
+        renderDetail={p => (
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-5">
+            <DetailItem label={t('ID de pago')} value={p.upya_id || p.id} />
+            <DetailItem label={t('ID de transacción')} value={p.transaction_id} />
+            <DetailItem label={t('Fecha y hora')} value={fmtDateTime(p.payment_date)} />
+            <DetailItem label={t('Número de pago')} value={p.payment_number == null ? '' : (p.payment_number === 0 ? `Enganche / abono previo (0${p.payment_total ? `/${p.payment_total}` : ''})` : `${p.payment_number}${p.payment_total ? `/${p.payment_total}` : ''}`)} />
+            <DetailItem label={t('Monto')} value={fmtMoney(p.amount)} />
+            <DetailItem label={t('Método')} value={normalizeMethod(p.payment_method || p.method)} />
+            <DetailItem label={t('Estado')} value={p.status} />
+            <DetailItem label={t('Tipo')} value={p.is_settlement == 1 ? 'Finiquito' : (p.is_recurring == 1 ? 'Automático (recurrente)' : 'Pago normal')} />
+            <DetailItem label={t('Descuento')} value={Number(p.discount_amount || 0) > 0 ? fmtMoney(p.discount_amount) : ''} />
+            <DetailItem label={t('Contrato')} value={p.contract_id} />
+            <DetailItem label={t('Cliente')} value={p.client_name} />
+            <DetailItem label={t('No. Cliente')} value={p.client_number} />
+            <DetailItem label={t('Correo')} value={p.email} />
+            <DetailItem label={t('Producto')} value={p.product_name} />
+            <DetailItem label={t('Plan')} value={p.contract_deal_name} />
+            <DetailItem label={t('IMEI')} value={p.contract_imei} />
+            <DetailItem label={t('Estado del contrato')} value={p.contract_status} />
+            <DetailItem label={t('Valor total del contrato')} value={p.contract_total_value != null ? fmtMoney(p.contract_total_value) : ''} />
+            <DetailItem label={t('Pagado del contrato')} value={p.contract_paid_value != null ? fmtMoney(p.contract_paid_value) : ''} />
+            <DetailItem label={t('Saldo')} value={p.contract_total_value != null ? fmtMoney(Number(p.contract_total_value || 0) - Number(p.contract_paid_value || 0)) : ''} />
+            <DetailItem label={t('Cuota / Frecuencia')} value={p.repayment_amount ? `${fmtMoney(p.repayment_amount)} · ${p.repayment_frequency || 15} días` : ''} />
+            <DetailItem label={t('Próximo pago del contrato')} value={p.contract_next_payment_date ? fmtDay(p.contract_next_payment_date) : ''} />
+            <DetailItem label={t('Registrado por')} value={p.creator_name} />
+          </div>
+        )}
         render={p => (
           <>
             <td className="px-8 py-5">
@@ -3138,7 +3294,7 @@ const PaymentsView = ({ payments = [], onEdit, onCreate, session }) => {
                 </div>
                 {(p.is_recurring == 1 || normalizeMethod(p.payment_method || p.method) === 'Tarjeta Automática') && (
                   <div className="flex items-center gap-1 bg-purple-50 text-purple-600 px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-widest w-max mt-0.5 border border-purple-100">
-                    <RefreshCw size={10} /> Automático
+                    <RefreshCw size={10} /> {t('Automático')}
                   </div>
                 )}
               </div>
@@ -3149,7 +3305,7 @@ const PaymentsView = ({ payments = [], onEdit, onCreate, session }) => {
               <button 
                 onClick={() => window.open(`/datacenter-api/backoffice/payments/${p.id}/pdf?tenantId=${session?.tenantId}`, '_blank')}
                 className="p-3 bg-slate-50 text-blue-600 rounded-xl hover:bg-blue-600 hover:text-white transition-all shadow-sm active:scale-95"
-                title="Imprimir Voucher"
+                title={t('Imprimir Voucher')}
               >
                 <Printer size={16} />
               </button>
@@ -3158,7 +3314,7 @@ const PaymentsView = ({ payments = [], onEdit, onCreate, session }) => {
               <button 
                 onClick={() => onEdit(p)} 
                 className={`p-3 rounded-xl transition-all ${FINAL_STATUSES.includes((p.status || '').toUpperCase()) ? 'bg-slate-50 text-slate-400 hover:bg-slate-200 shadow-sm active:scale-95' : 'bg-slate-50 text-slate-400 hover:bg-blue-600 hover:text-white shadow-sm active:scale-95'}`}
-                title={FINAL_STATUSES.includes((p.status || '').toUpperCase()) ? 'Ver detalle de pago' : 'Editar pago'}
+                title={FINAL_STATUSES.includes((p.status || '').toUpperCase()) ? t('Ver detalle de pago') : t('Editar pago')}
               >
                 <Settings2 size={16} />
               </button>
@@ -3176,16 +3332,16 @@ const PaymentsView = ({ payments = [], onEdit, onCreate, session }) => {
             </div>
             <div className="pt-4 border-t border-slate-50 space-y-2">
               <div className="flex justify-between text-sm">
-                <span className="text-slate-400 font-bold">Cliente:</span>
+                <span className="text-slate-400 font-bold">{t('Cliente:')}</span>
                 <span className="font-black text-slate-800 text-right">{p.client_name || '—'}<br/><span className="text-blue-600 text-[10px] uppercase">{p.client_number || 'S/N'}</span></span>
               </div>
               <div className="flex justify-between text-sm items-center">
-                <span className="text-slate-400 font-bold">Método:</span>
+                <span className="text-slate-400 font-bold">{t('Método:')}</span>
                 <div className="flex flex-col items-end gap-1">
                   <div className="flex items-center gap-1.5 text-slate-600 font-medium"><CreditCard size={14} /> {p.method || '—'}</div>
                   {(p.is_recurring == 1 || normalizeMethod(p.payment_method || p.method) === 'Tarjeta Automática') && (
                     <div className="flex items-center gap-1 bg-purple-50 text-purple-600 px-1.5 py-0.5 rounded text-[10px] font-black uppercase tracking-widest">
-                      <RefreshCw size={10} /> Automático
+                      <RefreshCw size={10} /> {t('Automático')}
                     </div>
                   )}
                 </div>
@@ -3279,37 +3435,37 @@ const SettlementModal = ({ isOpen, onClose, contract, session, onSettled }) => {
       <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-6">
         <div className="flex justify-between items-center border-b pb-4">
           <div>
-            <h3 className="text-lg font-black text-slate-900">Finiquitar Crédito Anticipadamente</h3>
-            <p className="text-xs text-slate-500 font-bold uppercase tracking-wider">Contrato: {contract.contract_number || contract.upya_id}</p>
+            <h3 className="text-lg font-black text-slate-900">{t('Finiquitar Crédito Anticipadamente')}</h3>
+            <p className="text-xs text-slate-500 font-bold uppercase tracking-wider">{t('Contrato:')} {contract.contract_number || contract.upya_id}</p>
           </div>
           <button onClick={onClose} className="p-2 text-slate-400 hover:text-slate-600 rounded-lg"><X size={20} /></button>
         </div>
 
         {loadingQuote ? (
-          <div className="py-12 text-center text-slate-500 font-bold">Calculando desglose del finiquito...</div>
+          <div className="py-12 text-center text-slate-500 font-bold">{t('Calculando desglose del finiquito...')}</div>
         ) : quote ? (
           <form onSubmit={handleSettle} className="space-y-4">
             <div className="bg-slate-50 p-4 rounded-xl space-y-2 border border-slate-100 text-sm">
               <div className="flex justify-between">
-                <span className="text-slate-500 font-medium">Cliente:</span>
+                <span className="text-slate-500 font-medium">{t('Cliente:')}</span>
                 <span className="font-bold text-slate-800">{quote.client_name || 'N/A'} ({quote.client_number || '—'})</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500 font-medium">Monto Total Financiado:</span>
+                <span className="text-slate-500 font-medium">{t('Monto Total Financiado:')}</span>
                 <span className="font-bold text-slate-800">${Number(quote.total_value).toLocaleString()}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500 font-medium">Abonado hasta el momento:</span>
+                <span className="text-slate-500 font-medium">{t('Abonado hasta el momento:')}</span>
                 <span className="font-bold text-emerald-600">${Number(quote.paid_amount).toLocaleString()}</span>
               </div>
               <div className="flex justify-between border-t pt-2 font-black">
-                <span className="text-slate-700">Saldo Restante Insoluto:</span>
+                <span className="text-slate-700">{t('Saldo Restante Insoluto:')}</span>
                 <span className="text-amber-600 text-base">${Number(quote.remaining_balance).toLocaleString()}</span>
               </div>
             </div>
 
             <div>
-              <label className="block text-xs font-black uppercase text-slate-500 tracking-wider mb-1">Descuento por Pronto Pago / Ajuste ($)</label>
+              <label className="block text-xs font-black uppercase text-slate-500 tracking-wider mb-1">{t('Descuento por Pronto Pago / Ajuste ($)')}</label>
               <input 
                 type="number" 
                 step="0.01"
@@ -3323,21 +3479,21 @@ const SettlementModal = ({ isOpen, onClose, contract, session, onSettled }) => {
             </div>
 
             <div className="p-4 bg-amber-50 rounded-xl border border-amber-200">
-              <span className="text-xs font-black text-amber-800 uppercase tracking-widest block mb-1">Monto Neto a Pagar para Finiquitar</span>
+              <span className="text-xs font-black text-amber-800 uppercase tracking-widest block mb-1">{t('Monto Neto a Pagar para Finiquitar')}</span>
               <span className="text-2xl font-black text-amber-900">${finalAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
             </div>
 
             <div>
-              <label className="block text-xs font-black uppercase text-slate-500 tracking-wider mb-1">Método de Pago</label>
+              <label className="block text-xs font-black uppercase text-slate-500 tracking-wider mb-1">{t('Método de Pago')}</label>
               <select 
                 value={method} 
                 onChange={e => setMethod(e.target.value)} 
                 className="w-full px-3 py-2 border rounded-xl font-bold text-slate-800"
               >
-                <option value="Transferencia SPEI">Transferencia SPEI</option>
-                <option value="Efectivo / Ventanilla">Efectivo / Ventanilla</option>
-                <option value="Tarjeta de Débito/Crédito">Tarjeta de Débito/Crédito</option>
-                <option value="Condonación Total">Condonación Total</option>
+                <option value="Transferencia SPEI">{t('Transferencia SPEI')}</option>
+                <option value="Efectivo / Ventanilla">{t('Efectivo / Ventanilla')}</option>
+                <option value="Tarjeta de Débito/Crédito">{t('Tarjeta de Débito/Crédito')}</option>
+                <option value="Condonación Total">{t('Condonación Total')}</option>
               </select>
             </div>
 
@@ -3352,8 +3508,8 @@ const SettlementModal = ({ isOpen, onClose, contract, session, onSettled }) => {
                 {dynamicoreSuccess ? (
                   <div className="flex flex-col items-center justify-center p-6 text-center animate-in fade-in zoom-in">
                     <div className="w-16 h-16 bg-emerald-100 rounded-full flex items-center justify-center mb-4 text-emerald-600"><CheckSquare size={32} /></div>
-                    <h3 className="text-xl font-bold text-slate-800">¡Pago Validado!</h3>
-                    <p className="text-slate-500 mt-2">La tarjeta fue procesada con éxito y el finiquito se ha registrado.</p>
+                    <h3 className="text-xl font-bold text-slate-800">{t('¡Pago Validado!')}</h3>
+                    <p className="text-slate-500 mt-2">{t('La tarjeta fue procesada con éxito y el finiquito se ha registrado.')}</p>
                   </div>
                 ) : (
                   <>
@@ -3392,18 +3548,18 @@ const SettlementModal = ({ isOpen, onClose, contract, session, onSettled }) => {
             )}
 
             <div>
-              <label className="block text-xs font-black uppercase text-slate-500 tracking-wider mb-1">Notas / Justificación del Finiquito</label>
+              <label className="block text-xs font-black uppercase text-slate-500 tracking-wider mb-1">{t('Notas / Justificación del Finiquito')}</label>
               <textarea 
                 rows="2" 
                 value={notes} 
                 onChange={e => setNotes(e.target.value)} 
                 className="w-full px-3 py-2 border rounded-xl text-xs text-slate-800" 
-                placeholder="Ej. Cliente liquida por pronto pago con bonificación acordada..."
+                placeholder={t('Ej. Cliente liquida por pronto pago con bonificación acordada...')}
               />
             </div>
 
             <div className="flex justify-end gap-3 pt-4 border-t">
-              <button type="button" onClick={onClose} className="px-4 py-2.5 rounded-xl font-bold text-slate-500 hover:bg-slate-100 text-xs uppercase tracking-wider">Cancelar</button>
+              <button type="button" onClick={onClose} className="px-4 py-2.5 rounded-xl font-bold text-slate-500 hover:bg-slate-100 text-xs uppercase tracking-wider">{t('Cancelar')}</button>
               
               {method === 'Tarjeta de Débito/Crédito' && !dynamicoreSuccess ? (
                 <button 
@@ -3424,7 +3580,7 @@ const SettlementModal = ({ isOpen, onClose, contract, session, onSettled }) => {
                   className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-black text-xs uppercase tracking-wider shadow-lg shadow-emerald-600/30 flex items-center gap-2"
                 >
                   {iframeLoading ? <RefreshCw className="animate-spin" size={16} /> : <Lock size={16} />}
-                  Procesar Tarjeta Segura
+                  {t('Procesar Tarjeta Segura')}
                 </button>
               ) : method === 'Tarjeta de Débito/Crédito' && !dynamicoreSuccess ? (
                 <button 
@@ -3434,11 +3590,11 @@ const SettlementModal = ({ isOpen, onClose, contract, session, onSettled }) => {
                   className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-black text-xs uppercase tracking-wider shadow-lg shadow-blue-600/30 flex items-center gap-2"
                 >
                   <Lock size={14} />
-                  Procesar Tarjeta
+                  {t('Procesar Tarjeta')}
                 </button>
               ) : (
                 <button type="submit" disabled={submitting} className="px-5 py-2.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-black text-xs uppercase tracking-wider shadow-lg shadow-amber-600/30">
-                  {submitting ? 'Procesando...' : 'Confirmar Finiquito'}
+                  {submitting ? t('Procesando...') : t('Confirmar Finiquito')}
                 </button>
               )}
             </div>
@@ -3666,36 +3822,36 @@ const DynamicoreIframeContainer = ({ amount, clientId, isRecurring, recurringDat
         <form onSubmit={handleCreateCustomer} className="p-6 space-y-4 bg-slate-50 flex-1">
           <div className="flex items-center gap-2 mb-4">
             <Lock className="text-emerald-600" size={20} />
-            <h4 className="text-sm font-black text-slate-800 uppercase tracking-wider">Datos del Titular de la Tarjeta</h4>
+            <h4 className="text-sm font-black text-slate-800 uppercase tracking-wider">{t('Datos del Titular de la Tarjeta')}</h4>
           </div>
           <p className="text-xs text-slate-500 font-medium mb-4 leading-relaxed">
-            Por favor confirma o actualiza los datos de la persona a la que pertenece la tarjeta. Esta información es requerida por Dynamicore para procesar el pago de forma segura.
+            {t('Por favor confirma o actualiza los datos de la persona a la que pertenece la tarjeta. Esta información es requerida por Dynamicore para procesar el pago de forma segura.')}
           </p>
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-1">
-              <label className="text-[10px] font-black uppercase text-slate-500">Nombre</label>
+              <label className="text-[10px] font-black uppercase text-slate-500">{t('Nombre')}</label>
               <input required type="text" value={customerForm.first_name} onChange={e => setCustomerForm({...customerForm, first_name: e.target.value})} className="w-full text-xs p-2.5 border rounded-lg" />
             </div>
             <div className="space-y-1">
-              <label className="text-[10px] font-black uppercase text-slate-500">Apellidos</label>
+              <label className="text-[10px] font-black uppercase text-slate-500">{t('Apellidos')}</label>
               <input required type="text" value={customerForm.last_name} onChange={e => setCustomerForm({...customerForm, last_name: e.target.value})} className="w-full text-xs p-2.5 border rounded-lg" />
             </div>
             <div className="space-y-1 col-span-2 md:col-span-1">
-              <label className="text-[10px] font-black uppercase text-slate-500">Correo Electrónico</label>
+              <label className="text-[10px] font-black uppercase text-slate-500">{t('Correo Electrónico')}</label>
               <input required disabled={!!initialClientData?.email} type="email" value={customerForm.email} onChange={e => setCustomerForm({...customerForm, email: e.target.value})} className="w-full text-xs p-2.5 border rounded-lg disabled:bg-slate-100 disabled:text-slate-400" />
             </div>
             <div className="space-y-1 col-span-2 md:col-span-1">
-              <label className="text-[10px] font-black uppercase text-slate-500">Teléfono (10 dígitos)</label>
+              <label className="text-[10px] font-black uppercase text-slate-500">{t('Teléfono (10 dígitos)')}</label>
               <input required type="tel" pattern="\d{10}" value={customerForm.phone} onChange={e => setCustomerForm({...customerForm, phone: e.target.value})} className="w-full text-xs p-2.5 border rounded-lg" placeholder="1234567890" />
             </div>
             <div className="space-y-1 col-span-2">
-              <label className="text-[10px] font-black uppercase text-slate-500">Dirección</label>
+              <label className="text-[10px] font-black uppercase text-slate-500">{t('Dirección')}</label>
               <input type="text" value={customerForm.address_one} onChange={e => setCustomerForm({...customerForm, address_one: e.target.value})} className="w-full text-xs p-2.5 border rounded-lg" />
             </div>
           </div>
           <div className="pt-4 mt-4 border-t flex justify-end">
             <button type="submit" className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2">
-              Continuar a Pago Seguro
+              {t('Continuar a Pago Seguro')}
               <ArrowRight size={14} />
             </button>
           </div>
@@ -3706,13 +3862,13 @@ const DynamicoreIframeContainer = ({ amount, clientId, isRecurring, recurringDat
             <iframe 
               id={iframeId} 
               src={`${import.meta.env.BASE_URL}dynamicore-v2.html?keyId=${encodeURIComponent(dynamicoreKeyId)}&publicKey=${encodeURIComponent(dynamicorePublicKey)}`}
-              title="Pago Seguro Dynamicore"
+              title={t('Pago Seguro Dynamicore')}
               style={{ width: '100%', height: '550px', border: 'none' }}
             ></iframe>
           </div>
           <div className="flex justify-center items-center space-x-2 text-xs text-slate-400 p-3">
             <Lock size={12} />
-            <span>Tus datos están encriptados y protegidos por Dynamicore</span>
+            <span>{t('Tus datos están encriptados y protegidos por Dynamicore')}</span>
           </div>
         </>
       )}
@@ -3729,13 +3885,13 @@ export const PaymentFormContent = ({
   return (
     <>
     <div className="space-y-6 md:col-span-5">
-      <p className="text-[12px] font-black text-blue-600 uppercase tracking-[0.2em] mb-4">Información del Pago / Venta</p>
+      <p className="text-[12px] font-black text-blue-600 uppercase tracking-[0.2em] mb-4">{t('Información del Pago / Venta')}</p>
       
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-5">
               {!isWizardMode && (
                 <>
                   <div className="col-span-2 space-y-1.5">
-                    <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">ID Contrato</label>
+                    <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('ID Contrato')}</label>
                     <select disabled={isReadOnly} className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base appearance-none" value={formData.contract_id || ''} onChange={e => {
                       const c = contracts?.find(x => x.contract_number === e.target.value || x.upya_id === e.target.value);
                       let matchedClientId = c?.client_id;
@@ -3749,16 +3905,16 @@ export const PaymentFormContent = ({
                       }
                       setFormData({...formData, contract_id: e.target.value, client_id: matchedClientId || formData.client_id});
                     }}>
-                      <option value="">-- Seleccionar Contrato --</option>
+                      <option value="">{t('-- Seleccionar Contrato --')}</option>
                       {contracts?.map(c => <option key={c.upya_id || c.contract_number} value={c.contract_number || c.upya_id}>{c.contract_number || c.upya_id} - {c.client_name}</option>)}
                     </select>
                   </div>
 
                   <div className="col-span-2 space-y-1.5">
                     <div className="flex justify-between items-center px-1">
-                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400">Cliente Asociado</label>
+                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400">{t('Cliente Asociado')}</label>
                       {!isReadOnly && (
-                        <button type="button" onClick={onOpenClientModal} className="text-[11px] font-black uppercase tracking-widest text-blue-600 hover:text-blue-800">+ Crear Nuevo Cliente</button>
+                        <button type="button" onClick={onOpenClientModal} className="text-[11px] font-black uppercase tracking-widest text-blue-600 hover:text-blue-800">{t('+ Crear Nuevo Cliente')}</button>
                       )}
                     </div>
                     <select 
@@ -3767,7 +3923,7 @@ export const PaymentFormContent = ({
                       value={formData.client_id || ''} 
                       onChange={e => setFormData({...formData, client_id: e.target.value})}
                     >
-                      <option value="">Seleccionar cliente...</option>
+                      <option value="">{t('Seleccionar cliente...')}</option>
                       {(clients || []).map(c => (
                         <option key={c.upya_id || c.id} value={c.upya_id || c.id}>{c.name} {c.last_name} ({c.client_number || c.id})</option>
                       ))}
@@ -3777,20 +3933,20 @@ export const PaymentFormContent = ({
               )}
 
               <div className="col-span-2 space-y-1.5">
-                <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Monto ($)</label>
+                <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Monto ($)')}</label>
                 <div className="relative">
                   <input disabled={isReadOnly} type="number" className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.amount} onChange={e => setFormData({...formData, amount: e.target.value})} />
                   {!formData.contract_id && selectedDeal && !isReadOnly && !isWizardMode && (
                     <button type="button" onClick={() => {
                       const deal = deals?.find(d => String(d.name) === String(selectedDeal));
                       if (deal) setFormData({...formData, amount: deal.total_cost || 0});
-                    }} className="absolute right-3 top-3 text-xs bg-blue-100 text-blue-700 px-2 py-1 rounded-md font-bold">Autocompletar Total</button>
+                    }} className="absolute right-3 top-3 text-xs bg-blue-100 text-blue-700 px-2 py-1 rounded-md font-bold">{t('Autocompletar Total')}</button>
                   )}
                 </div>
               </div>
               
               <div className="space-y-1.5">
-                <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Método</label>
+                <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Método')}</label>
                 <select disabled={isReadOnly} className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base appearance-none" value={formData.method} onChange={e => {
                   const newMethod = e.target.value;
                   const isCard = newMethod === 'Tarjeta Crédito' || newMethod === 'Tarjeta Débito';
@@ -3801,14 +3957,14 @@ export const PaymentFormContent = ({
               </div>
  
               <div className="space-y-1.5">
-                <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Estado</label>
+                <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Estado')}</label>
                 <select disabled={isReadOnly} className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base appearance-none" value={formData.status} onChange={e => setFormData({...formData, status: e.target.value})}>
-                  {['Pending', 'Paid', 'Failed', 'Unassigned'].map(s => <option key={s} value={s}>{s === 'Pending' ? 'Pendiente' : s === 'Paid' ? 'Pagado/Aceptado' : s === 'Failed' ? 'Fallido' : 'No Asignado'}</option>)}
+                  {['Pending', 'Paid', 'Failed', 'Unassigned'].map(s => <option key={s} value={s}>{s === 'Pending' ? t('Pendiente') : s === 'Paid' ? t('Pagado/Aceptado') : s === 'Failed' ? t('Fallido') : t('No Asignado')}</option>)}
                 </select>
               </div>
  
               <div className="col-span-2 space-y-1.5">
-                <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Fecha de Pago</label>
+                <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Fecha de Pago')}</label>
                 <input disabled={isReadOnly} type="date" className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base disabled:bg-slate-100/50 disabled:text-slate-500" value={formData.payment_date ? (formData.payment_date.includes('T') ? formData.payment_date.split('T')[0] : formData.payment_date) : ''} onChange={e => setFormData({...formData, payment_date: e.target.value})} />
               </div>
             </div>
@@ -3819,40 +3975,40 @@ export const PaymentFormContent = ({
                   if (isReadOnly || (formData.method !== 'Tarjeta Crédito' && formData.method !== 'Tarjeta Débito')) return;
                   setFormData({...formData, is_recurring: !formData.is_recurring});
                 }} className={`w-6 h-6 rounded-lg border-2 flex items-center justify-center transition-all ${formData.is_recurring ? 'bg-blue-600 border-blue-600 text-white' : 'border-slate-200 bg-white'}`}>{!!formData.is_recurring && <CheckSquare size={14} />}</div>
-                <span className="text-sm font-black text-slate-600 uppercase tracking-wider">Habilitar Pago Recurrente</span>
+                <span className="text-sm font-black text-slate-600 uppercase tracking-wider">{t('Habilitar Pago Recurrente')}</span>
               </label>
  
               {!!formData.is_recurring && (
                 <div className="space-y-3 pt-2 animate-in fade-in slide-in-from-top-2">
                   {formData.repayment_frequency ? (
                     <div>
-                      <label className="text-[11px] font-black uppercase tracking-widest text-blue-400 ml-1">Frecuencia de Pago Automática</label>
+                      <label className="text-[11px] font-black uppercase tracking-widest text-blue-400 ml-1">{t('Frecuencia de Pago Automática')}</label>
                       <div className="w-full bg-white border-2 border-blue-100 rounded-xl py-3 px-5 font-bold text-slate-800 text-base flex justify-between items-center">
-                        <span>Cada {formData.repayment_frequency} días</span>
-                        {formData.repayment_amount && <span className="text-blue-600 bg-blue-50 px-2 py-1 rounded-md text-sm">Cuota: {formData.repayment_amount}</span>}
+                        <span>{t('Cada')} {formData.repayment_frequency} {t('días')}</span>
+                        {formData.repayment_amount && <span className="text-blue-600 bg-blue-50 px-2 py-1 rounded-md text-sm">{t('Cuota:')} {formData.repayment_amount}</span>}
                       </div>
                     </div>
                   ) : (
                     <>
-                      <label className="text-[11px] font-black uppercase tracking-widest text-blue-400 ml-1">Días de Recurrencia (Ej. 01, 15)</label>
-                      <input disabled={isReadOnly} type="text" className="w-full bg-white border-2 border-blue-100 rounded-xl py-3 px-5 font-bold text-slate-800 text-base" placeholder="Separados por coma" value={formData.recurring_dates.join(', ')} onChange={e => setFormData({...formData, recurring_dates: e.target.value.split(',').map(s => s.trim())})} />
+                      <label className="text-[11px] font-black uppercase tracking-widest text-blue-400 ml-1">{t('Días de Recurrencia (Ej. 01, 15)')}</label>
+                      <input disabled={isReadOnly} type="text" className="w-full bg-white border-2 border-blue-100 rounded-xl py-3 px-5 font-bold text-slate-800 text-base" placeholder={t('Separados por coma')} value={formData.recurring_dates.join(', ')} onChange={e => setFormData({...formData, recurring_dates: e.target.value.split(',').map(s => s.trim())})} />
                     </>
                   )}
                   
                   {(formData.repayment_frequency || formData.recurring_dates.filter(d => parseInt(d) > 0 && parseInt(d) <= 31).length > 0) && (
                     <div className="mt-4">
                       <button type="button" onClick={() => setShowSchedule(!showSchedule)} className="text-[12px] font-black text-blue-600 hover:text-blue-800 uppercase tracking-widest flex items-center gap-2">
-                        <Calendar size={14} /> {showSchedule ? 'Ocultar cronograma' : 'Ver cronograma de pagos'}
+                        <Calendar size={14} /> {showSchedule ? t('Ocultar cronograma') : t('Ver cronograma de pagos')}
                       </button>
                       
                       {showSchedule && (
                         <div className="mt-3 bg-white rounded-xl border border-blue-100 p-4 max-h-[200px] overflow-y-auto relative">
                           <div className="flex justify-between items-center mb-3">
                             <p className="text-[11px] font-bold text-slate-400 uppercase tracking-widest">
-                              Próximos {(() => {
+                              {t('Próximos')} {(() => {
                                 const deal = deals?.find(d => String(d.name) === String(selectedDeal));
                                 return deal?.installments_count ? parseInt(deal.installments_count) : 12;
-                              })()} pagos proyectados
+                              })()} {t('pagos proyectados')}
                             </p>
                             <button type="button" onClick={() => {
                               const printContent = document.getElementById('payment-schedule-content').innerHTML;
@@ -3863,7 +4019,7 @@ export const PaymentFormContent = ({
                               printWindow.document.write('</body></html>');
                               printWindow.document.close();
                               setTimeout(() => { printWindow.print(); }, 500);
-                            }} className="text-slate-400 hover:text-slate-700 transition-colors" title="Imprimir Cronograma">
+                            }} className="text-slate-400 hover:text-slate-700 transition-colors" title={t('Imprimir Cronograma')}>
                               <Printer size={14} />
                             </button>
                           </div>
@@ -3903,7 +4059,7 @@ export const PaymentFormContent = ({
 
                               return dates.slice(0, totalPayments).map((d, i) => (
                                 <div key={i} className="item flex justify-between items-center py-2 border-b border-slate-50 last:border-0">
-                                  <span className="text-sm font-bold text-slate-700">Pago #{i + 1}</span>
+                                  <span className="text-sm font-bold text-slate-700">{t('Pago #')}{i + 1}</span>
                                   <span className="text-sm font-medium text-slate-500">
                                     {d.toLocaleDateString('es-MX', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })}
                                   </span>
@@ -3921,7 +4077,7 @@ export const PaymentFormContent = ({
           </div>
 
           <div className="space-y-6 md:col-span-7">
-            <p className="text-[12px] font-black text-emerald-600 uppercase tracking-[0.2em] mb-4">Datos de Cuenta / Tarjeta</p>
+            <p className="text-[12px] font-black text-emerald-600 uppercase tracking-[0.2em] mb-4">{t('Datos de Cuenta / Tarjeta')}</p>
             
             <div className={(formData.method === 'Tarjeta Crédito' || formData.method === 'Tarjeta Débito') ? 'relative w-full' : 'bg-slate-50 p-5 md:p-8 rounded-[40px] border border-slate-100 relative overflow-hidden'}>
               <div className={(formData.method === 'Tarjeta Crédito' || formData.method === 'Tarjeta Débito') ? 'block relative' : 'absolute opacity-0 -left-[9999px] pointer-events-none'}>
@@ -3934,14 +4090,14 @@ export const PaymentFormContent = ({
                 {isReadOnly ? (
                   <div className="flex flex-col items-center justify-center p-6 text-center bg-white rounded-2xl border border-slate-100 shadow-sm">
                     <div className="w-16 h-16 bg-blue-50 rounded-full flex items-center justify-center mb-4 text-blue-600"><Lock size={32} /></div>
-                    <h3 className="text-xl font-bold text-slate-800">Transacción con Tarjeta</h3>
-                    <p className="text-slate-500 mt-2">Los datos del cliente no se muestran por seguridad. El pago es gestionado por Dynamicore.</p>
+                    <h3 className="text-xl font-bold text-slate-800">{t('Transacción con Tarjeta')}</h3>
+                    <p className="text-slate-500 mt-2">{t('Los datos del cliente no se muestran por seguridad. El pago es gestionado por Dynamicore.')}</p>
                   </div>
                 ) : dynamicoreSuccess ? (
                   <div className="flex flex-col items-center justify-center p-6 text-center animate-in fade-in zoom-in">
                     <div className="w-16 h-16 bg-emerald-100 rounded-full flex items-center justify-center mb-4 text-emerald-600"><CheckSquare size={32} /></div>
-                    <h3 className="text-xl font-bold text-slate-800">¡Pago Validado!</h3>
-                    <p className="text-slate-500 mt-2">La tarjeta fue procesada con éxito y se registrará al guardar.</p>
+                    <h3 className="text-xl font-bold text-slate-800">{t('¡Pago Validado!')}</h3>
+                    <p className="text-slate-500 mt-2">{t('La tarjeta fue procesada con éxito y se registrará al guardar.')}</p>
                   </div>
                 ) : (
                   <>
@@ -3979,14 +4135,14 @@ export const PaymentFormContent = ({
               </div>
               <div className={(formData.method !== 'Tarjeta Crédito' && formData.method !== 'Tarjeta Débito') ? 'block space-y-6' : 'hidden'}>
                 <div className="space-y-1.5">
-                  <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Titular de la Cuenta</label>
-                  <input disabled={isReadOnly} type="text" className="w-full bg-white border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-emerald-500 outline-none transition-all text-base" value={formData.card_holder || ''} onChange={e => setFormData({...formData, card_holder: e.target.value})} placeholder="Nombre como aparece en cuenta" />
+                  <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Titular de la Cuenta')}</label>
+                  <input disabled={isReadOnly} type="text" className="w-full bg-white border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-emerald-500 outline-none transition-all text-base" value={formData.card_holder || ''} onChange={e => setFormData({...formData, card_holder: e.target.value})} placeholder={t('Nombre como aparece en cuenta')} />
                 </div>
   
                 <div className="space-y-1.5">
-                  <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Número de Cuenta / Referencia / CLABE</label>
+                  <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Número de Cuenta / Referencia / CLABE')}</label>
                   <div className="relative">
-                    <input disabled={isReadOnly} type="text" className="w-full bg-white border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-emerald-500 outline-none transition-all text-base pr-12" value={formData.account_number || ''} onChange={e => setFormData({...formData, account_number: e.target.value})} placeholder="Referencia de pago..." />
+                    <input disabled={isReadOnly} type="text" className="w-full bg-white border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-emerald-500 outline-none transition-all text-base pr-12" value={formData.account_number || ''} onChange={e => setFormData({...formData, account_number: e.target.value})} placeholder={t('Referencia de pago...')} />
                   </div>
                 </div>
               </div>
@@ -3996,8 +4152,7 @@ export const PaymentFormContent = ({
               <div className="p-5 bg-amber-50 border border-amber-200 rounded-2xl flex items-start gap-4">
                 <div className="p-2 bg-amber-100 rounded-lg text-red-600"><ShieldCheck size={18} /></div>
                 <p className="text-[11px] font-bold text-blue-800 leading-relaxed">
-                  Este registro está <span className="font-black uppercase">Protegido</span>. 
-                  Al estar en estado aceptado o pagado, no se permiten modificaciones para asegurar la integridad financiera.
+                  {t('Este registro está')} <span className="font-black uppercase">{t('Protegido')}</span>{t('. Al estar en estado aceptado o pagado, no se permiten modificaciones para asegurar la integridad financiera.')}
                 </p>
               </div>
             )}
@@ -4096,8 +4251,8 @@ const PaymentModal = ({ isOpen, onClose, payment, onSave, clients, contracts, se
           <div className="flex items-center gap-4">
             <div className="w-12 h-12 bg-blue-600 rounded-2xl flex items-center justify-center text-white shadow-lg shadow-blue-600/20"><CreditCard size={24} /></div>
             <div>
-              <h3 className="text-xl font-black text-slate-900 tracking-tighter">{payment && !payment._isFiniquito ? (isReadOnly ? 'Detalle de Pago' : 'Editar Pago') : (payment?._isFiniquito ? 'Finiquitar Crédito Anticipadamente' : 'Nuevo Registro de Pago')}</h3>
-              <p className="text-slate-400 text-[12px] font-bold uppercase tracking-widest mt-0.5">Gestión de Cobranza & Conciliación</p>
+              <h3 className="text-xl font-black text-slate-900 tracking-tighter">{payment && !payment._isFiniquito ? (isReadOnly ? t('Detalle de Pago') : t('Editar Pago')) : (payment?._isFiniquito ? t('Finiquitar Crédito Anticipadamente') : t('Nuevo Registro de Pago'))}</h3>
+              <p className="text-slate-400 text-[12px] font-bold uppercase tracking-widest mt-0.5">{t('Gestión de Cobranza & Conciliación')}</p>
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -4106,7 +4261,7 @@ const PaymentModal = ({ isOpen, onClose, payment, onSave, clients, contracts, se
                 onClick={() => window.open(`/datacenter-api/backoffice/payments/${payment.id}/pdf?tenantId=${session?.tenantId}`, '_blank')}
                 className="p-3 bg-white rounded-2xl text-blue-600 hover:text-blue-800 hover:shadow-md transition-all border border-blue-100 flex items-center gap-2 font-black text-[12px] uppercase tracking-widest"
               >
-                <Printer size={20} /> Voucher
+                <Printer size={20} /> {t('Voucher')}
               </button>
             )}
             <button onClick={onClose} className="p-3 hover:bg-white rounded-2xl transition-all text-slate-400"><X size={20} /></button>
@@ -4125,7 +4280,7 @@ const PaymentModal = ({ isOpen, onClose, payment, onSave, clients, contracts, se
         </div>
 
         <div className="p-5 md:p-8 bg-slate-50 border-t border-slate-100 flex gap-4">
-          <button onClick={onClose} className="px-10 py-4 rounded-2xl font-black uppercase tracking-widest text-[12px] text-slate-400 hover:text-slate-600 transition-all">Cerrar</button>
+          <button onClick={onClose} className="px-10 py-4 rounded-2xl font-black uppercase tracking-widest text-[12px] text-slate-400 hover:text-slate-600 transition-all">{t('Cerrar')}</button>
           <div className="flex-1" />
           {!isReadOnly && (
             <button 
@@ -4133,7 +4288,7 @@ const PaymentModal = ({ isOpen, onClose, payment, onSave, clients, contracts, se
               onClick={() => onSave({...formData, selectedProductId, serialNumber, selectedDeal})} 
               className={`px-14 py-4 rounded-2xl font-black uppercase tracking-widest text-[12px] shadow-xl transition-all ${((formData.method === 'Tarjeta Crédito' || formData.method === 'Tarjeta Débito') && !dynamicoreSuccess) ? 'bg-slate-200 text-slate-400 shadow-none cursor-not-allowed' : 'bg-blue-600 text-white shadow-blue-600/30 hover:scale-[1.02] active:scale-95'}`}
             >
-              {payment && !payment._isFiniquito ? 'Actualizar Pago' : (payment?._isFiniquito ? 'Registrar Finiquito' : 'Registrar Solicitud')}
+              {payment && !payment._isFiniquito ? t('Actualizar Pago') : (payment?._isFiniquito ? t('Registrar Finiquito') : t('Registrar Solicitud'))}
             </button>
           )}
         </div>
@@ -4291,8 +4446,8 @@ const SmartExcelImportModal = ({ isOpen, onClose, onImportSuccess, tenantId, use
               <FileSpreadsheet size={24} />
             </div>
             <div>
-              <h3 className="text-xl font-black text-slate-900 tracking-tight">Importador Inteligente de Excel</h3>
-              <p className="text-xs font-semibold text-slate-400">Tenant Activo: <span className="text-emerald-600 uppercase font-black">{tenantId}</span></p>
+              <h3 className="text-xl font-black text-slate-900 tracking-tight">{t('Importador Inteligente de Excel')}</h3>
+              <p className="text-xs font-semibold text-slate-400">{t('Tenant Activo:')} <span className="text-emerald-600 uppercase font-black">{tenantId}</span></p>
             </div>
           </div>
           <button onClick={() => { resetState(); onClose(); }} className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-xl transition-all"><X size={20} /></button>
@@ -4314,9 +4469,9 @@ const SmartExcelImportModal = ({ isOpen, onClose, onImportSuccess, tenantId, use
               <div className="w-16 h-16 bg-white rounded-2xl shadow-sm border border-slate-100 flex items-center justify-center text-emerald-600 mb-4 group-hover:scale-110 transition-all">
                 <Upload size={28} />
               </div>
-              <h4 className="text-base font-bold text-slate-800 mb-1">Arrastra tu archivo Excel (.xlsx) aquí</h4>
-              <p className="text-xs font-medium text-slate-400 max-w-sm mb-4">Soporta formatos .xlsx, .xls y .csv con catálogo e identificadores IMEI / Número de Serie.</p>
-              <span className="px-6 py-2.5 bg-emerald-600 text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-md shadow-emerald-600/20">Seleccionar Archivo</span>
+              <h4 className="text-base font-bold text-slate-800 mb-1">{t('Arrastra tu archivo Excel (.xlsx) aquí')}</h4>
+              <p className="text-xs font-medium text-slate-400 max-w-sm mb-4">{t('Soporta formatos .xlsx, .xls y .csv con catálogo e identificadores IMEI / Número de Serie.')}</p>
+              <span className="px-6 py-2.5 bg-emerald-600 text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-md shadow-emerald-600/20">{t('Seleccionar Archivo')}</span>
             </div>
           )}
 
@@ -4324,25 +4479,25 @@ const SmartExcelImportModal = ({ isOpen, onClose, onImportSuccess, tenantId, use
           {step === 2 && (
             <div className="space-y-6">
               <div className="bg-emerald-50/60 p-4 rounded-2xl border border-emerald-100 text-xs font-semibold text-emerald-900 flex justify-between items-center">
-                <span>Leídas <strong>{rawRows.length} filas</strong> y <strong>{headers.length} columnas</strong> en <em>{file?.name}</em></span>
-                <span className="bg-emerald-600 text-white px-2.5 py-1 rounded-lg text-[10px] font-black uppercase">Auto-Match Activado</span>
+                <span>{t('Leídas')} <strong>{rawRows.length} {t('filas')}</strong> {t('y')} <strong>{headers.length} {t('columnas')}</strong> {t('en')} <em>{file?.name}</em></span>
+                <span className="bg-emerald-600 text-white px-2.5 py-1 rounded-lg text-[10px] font-black uppercase">{t('Auto-Match Activado')}</span>
               </div>
 
               <div className="space-y-4">
-                <h4 className="text-sm font-black uppercase tracking-wider text-slate-400">Mapeo de Columnas (Bantos ↔ Excel)</h4>
+                <h4 className="text-sm font-black uppercase tracking-wider text-slate-400">{t('Mapeo de Columnas (Bantos ↔ Excel)')}</h4>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {targetFields.map(field => (
                     <div key={field.key} className="p-4 bg-slate-50 rounded-2xl border border-slate-100 flex flex-col gap-1.5">
                       <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
                         <span>{field.label} {field.required && <span className="text-red-500">*</span>}</span>
-                        {mapping[field.key] && <span className="text-[10px] font-bold text-emerald-600 flex items-center gap-1"><Check size={12} /> Detectado</span>}
+                        {mapping[field.key] && <span className="text-[10px] font-bold text-emerald-600 flex items-center gap-1"><Check size={12} /> {t('Detectado')}</span>}
                       </label>
                       <select
                         value={mapping[field.key] || ''}
                         onChange={(e) => setMapping({ ...mapping, [field.key]: e.target.value })}
                         className="bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-emerald-500 transition-all"
                       >
-                        <option value="">-- Ignorar este campo --</option>
+                        <option value="">{t('-- Ignorar este campo --')}</option>
                         {headers.map(h => (
                           <option key={h} value={h}>{h}</option>
                         ))}
@@ -4358,20 +4513,20 @@ const SmartExcelImportModal = ({ isOpen, onClose, onImportSuccess, tenantId, use
           {step === 3 && (
             <div className="space-y-4">
               <div className="flex justify-between items-center">
-                <h4 className="text-sm font-black uppercase tracking-wider text-slate-400">Vista Previa ({getMappedItems().length} registros válidos)</h4>
-                <span className="text-xs font-bold text-slate-500">Mapeadas {Object.values(mapping).filter(Boolean).length} columnas</span>
+                <h4 className="text-sm font-black uppercase tracking-wider text-slate-400">{t('Vista Previa (')}{getMappedItems().length} {t('registros válidos)')}</h4>
+                <span className="text-xs font-bold text-slate-500">{t('Mapeadas')} {Object.values(mapping).filter(Boolean).length} {t('columnas')}</span>
               </div>
 
               <div className="border border-slate-200 rounded-2xl overflow-x-auto max-h-60">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead className="bg-slate-100 text-slate-600 font-bold uppercase tracking-wider sticky top-0">
                     <tr>
-                      <th className="p-3">Nombre</th>
-                      <th className="p-3">Modelo</th>
-                      <th className="p-3">Referencia</th>
-                      <th className="p-3">Marca</th>
-                      <th className="p-3">Precio</th>
-                      <th className="p-3">IMEI 1 / Serie</th>
+                      <th className="p-3">{t('Nombre')}</th>
+                      <th className="p-3">{t('Modelo')}</th>
+                      <th className="p-3">{t('Referencia')}</th>
+                      <th className="p-3">{t('Marca')}</th>
+                      <th className="p-3">{t('Precio')}</th>
+                      <th className="p-3">{t('IMEI 1 / Serie')}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
@@ -4389,7 +4544,7 @@ const SmartExcelImportModal = ({ isOpen, onClose, onImportSuccess, tenantId, use
                 </table>
               </div>
               {getMappedItems().length > 5 && (
-                <p className="text-[11px] font-semibold text-slate-400 text-center">...y {getMappedItems().length - 5} registros más listos para ser procesados.</p>
+                <p className="text-[11px] font-semibold text-slate-400 text-center">{t('...y')} {getMappedItems().length - 5} {t('registros más listos para ser procesados.')}</p>
               )}
             </div>
           )}
@@ -4400,21 +4555,21 @@ const SmartExcelImportModal = ({ isOpen, onClose, onImportSuccess, tenantId, use
               <div className="w-16 h-16 bg-emerald-100 rounded-full flex items-center justify-center text-emerald-600 animate-in zoom-in duration-300">
                 <Check size={32} />
               </div>
-              <h4 className="text-xl font-black text-slate-900">¡Importación Exitosa!</h4>
-              <p className="text-xs font-semibold text-slate-500 max-w-md">Los registros se guardaron exclusivamente para el tenant <span className="text-emerald-600 font-black uppercase">{tenantId}</span>.</p>
+              <h4 className="text-xl font-black text-slate-900">{t('¡Importación Exitosa!')}</h4>
+              <p className="text-xs font-semibold text-slate-500 max-w-md">{t('Los registros se guardaron exclusivamente para el tenant')} <span className="text-emerald-600 font-black uppercase">{tenantId}</span>.</p>
               
               <div className="grid grid-cols-3 gap-4 w-full pt-4">
                 <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100">
                   <p className="text-2xl font-black text-slate-900">{resultStats.productsCount}</p>
-                  <p className="text-[10px] font-bold text-slate-400 uppercase">Productos</p>
+                  <p className="text-[10px] font-bold text-slate-400 uppercase">{t('Productos')}</p>
                 </div>
                 <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100">
                   <p className="text-2xl font-black text-emerald-600">{resultStats.devicesCount}</p>
-                  <p className="text-[10px] font-bold text-slate-400 uppercase">IMEIs</p>
+                  <p className="text-[10px] font-bold text-slate-400 uppercase">{t('IMEIs')}</p>
                 </div>
                 <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100">
                   <p className="text-2xl font-black text-blue-600">{resultStats.inventoryCount}</p>
-                  <p className="text-[10px] font-bold text-slate-400 uppercase">Series</p>
+                  <p className="text-[10px] font-bold text-slate-400 uppercase">{t('Series')}</p>
                 </div>
               </div>
             </div>
@@ -4425,23 +4580,23 @@ const SmartExcelImportModal = ({ isOpen, onClose, onImportSuccess, tenantId, use
         <div className="pt-5 border-t border-slate-100 mt-6 flex justify-between items-center">
           {step === 2 && (
             <>
-              <button onClick={() => setStep(1)} className="px-6 py-3 bg-slate-100 text-slate-600 font-bold rounded-xl text-xs uppercase tracking-wider hover:bg-slate-200 transition-all">Atrás</button>
-              <button onClick={() => setStep(3)} className="px-6 py-3 bg-emerald-600 text-white font-bold rounded-xl text-xs uppercase tracking-wider shadow-md hover:bg-emerald-700 transition-all">Ver Vista Previa</button>
+              <button onClick={() => setStep(1)} className="px-6 py-3 bg-slate-100 text-slate-600 font-bold rounded-xl text-xs uppercase tracking-wider hover:bg-slate-200 transition-all">{t('Atrás')}</button>
+              <button onClick={() => setStep(3)} className="px-6 py-3 bg-emerald-600 text-white font-bold rounded-xl text-xs uppercase tracking-wider shadow-md hover:bg-emerald-700 transition-all">{t('Ver Vista Previa')}</button>
             </>
           )}
 
           {step === 3 && (
             <>
-              <button onClick={() => setStep(2)} className="px-6 py-3 bg-slate-100 text-slate-600 font-bold rounded-xl text-xs uppercase tracking-wider hover:bg-slate-200 transition-all">Atrás</button>
+              <button onClick={() => setStep(2)} className="px-6 py-3 bg-slate-100 text-slate-600 font-bold rounded-xl text-xs uppercase tracking-wider hover:bg-slate-200 transition-all">{t('Atrás')}</button>
               <button onClick={handleConfirmImport} disabled={loading} className="px-8 py-3.5 bg-emerald-600 text-white font-black rounded-xl text-xs uppercase tracking-wider shadow-lg shadow-emerald-600/20 hover:scale-105 transition-all flex items-center gap-2">
-                {loading ? <RefreshCw size={16} className="animate-spin" /> : <Check size={16} />} Confirmar e Importar ({getMappedItems().length})
+                {loading ? <RefreshCw size={16} className="animate-spin" /> : <Check size={16} />} {t('Confirmar e Importar (')}{getMappedItems().length})
               </button>
             </>
           )}
 
           {step === 4 && (
             <button onClick={() => { resetState(); onClose(); onImportSuccess(); }} className="w-full py-3.5 bg-emerald-600 text-white font-black rounded-xl text-xs uppercase tracking-wider shadow-lg shadow-emerald-600/20 hover:bg-emerald-700 transition-all">
-              Finalizar y Cerrar
+              {t('Finalizar y Cerrar')}
             </button>
           )}
         </div>
@@ -4512,7 +4667,7 @@ const ProductsView = ({ products = [], onEdit, onCreate, onDelete, onImportSucce
   return (
     <div className="space-y-8">
       <PageHeader 
-        title="Catálogo de Productos" 
+        title={t('Catálogo de Productos')} 
         subtitle={`${filtered.length} modelos registrados`} 
         action={
           canEdit && (
@@ -4521,13 +4676,13 @@ const ProductsView = ({ products = [], onEdit, onCreate, onDelete, onImportSucce
                 onClick={() => setImportModalOpen(true)} 
                 className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-3 rounded-2xl font-black text-xs uppercase tracking-widest shadow-xl shadow-emerald-600/20 transition-all active:scale-95"
               >
-                <FileSpreadsheet size={16} /> Importar Excel
+                <FileSpreadsheet size={16} /> {t('Importar Excel')}
               </button>
               <button 
                 onClick={onCreate} 
                 className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-2xl font-black text-xs uppercase tracking-widest shadow-xl shadow-blue-600/20 transition-all active:scale-95"
               >
-                <Plus size={16} /> Nuevo Producto
+                <Plus size={16} /> {t('Nuevo Producto')}
               </button>
             </div>
           )
@@ -4542,7 +4697,7 @@ const ProductsView = ({ products = [], onEdit, onCreate, onDelete, onImportSucce
             quickFilter === 'all' ? 'bg-slate-900 text-white shadow-lg shadow-slate-900/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>Todos los Productos</span>
+          <span>{t('Todos los Productos')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${quickFilter === 'all' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'}`}>{counts.total}</span>
         </button>
 
@@ -4552,7 +4707,7 @@ const ProductsView = ({ products = [], onEdit, onCreate, onDelete, onImportSucce
             quickFilter === 'serialized' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>Serializados</span>
+          <span>{t('Serializados')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${quickFilter === 'serialized' ? 'bg-white/20 text-white' : 'bg-blue-50 text-blue-700'}`}>{counts.serialized}</span>
         </button>
 
@@ -4562,7 +4717,7 @@ const ProductsView = ({ products = [], onEdit, onCreate, onDelete, onImportSucce
             quickFilter === 'non-serialized' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>No Serializados</span>
+          <span>{t('No Serializados')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${quickFilter === 'non-serialized' ? 'bg-white/20 text-white' : 'bg-indigo-50 text-indigo-700'}`}>{counts.nonSerialized}</span>
         </button>
 
@@ -4572,7 +4727,7 @@ const ProductsView = ({ products = [], onEdit, onCreate, onDelete, onImportSucce
             quickFilter === 'with-variant' ? 'bg-purple-600 text-white shadow-lg shadow-purple-600/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>Con Variante</span>
+          <span>{t('Con Variante')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${quickFilter === 'with-variant' ? 'bg-white/20 text-white' : 'bg-purple-50 text-purple-700'}`}>{counts.withVariant}</span>
         </button>
       </div>
@@ -4580,12 +4735,12 @@ const ProductsView = ({ products = [], onEdit, onCreate, onDelete, onImportSucce
       {/* Advanced Filter Bar Grid */}
       <div className="bg-white p-5 rounded-[28px] border border-slate-100 shadow-sm grid grid-cols-1 md:grid-cols-6 gap-4 items-end">
         <div className="flex flex-col gap-1.5 md:col-span-2">
-          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Búsqueda / SKU / Referencia</label>
+          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">{t('Búsqueda / SKU / Referencia')}</label>
           <div className="relative">
             <input 
               type="text" 
               className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-10 pr-4 py-2.5 text-xs font-bold outline-none focus:border-blue-600 focus:bg-white transition-all" 
-              placeholder="Buscar por nombre, SKU o ref..." 
+              placeholder={t('Buscar por nombre, SKU o ref...')} 
               value={filters.search} 
               onChange={e => setFilters({...filters, search: e.target.value})} 
             />
@@ -4594,13 +4749,13 @@ const ProductsView = ({ products = [], onEdit, onCreate, onDelete, onImportSucce
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Marca / Fabricante</label>
+          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">{t('Marca / Fabricante')}</label>
           <select 
             className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-4 py-2.5 text-xs font-bold outline-none focus:border-blue-600 focus:bg-white transition-all"
             value={filters.manufacturer} 
             onChange={e => setFilters({...filters, manufacturer: e.target.value})}
           >
-            <option value="">Todas las marcas</option>
+            <option value="">{t('Todas las marcas')}</option>
             {uniqueManufacturers.map(m => (
               <option key={m} value={m}>{m}</option>
             ))}
@@ -4608,13 +4763,13 @@ const ProductsView = ({ products = [], onEdit, onCreate, onDelete, onImportSucce
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Modelo</label>
+          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">{t('Modelo')}</label>
           <select 
             className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-4 py-2.5 text-xs font-bold outline-none focus:border-blue-600 focus:bg-white transition-all"
             value={filters.model} 
             onChange={e => setFilters({...filters, model: e.target.value})}
           >
-            <option value="">Todos los modelos</option>
+            <option value="">{t('Todos los modelos')}</option>
             {uniqueModels.map(m => (
               <option key={m} value={m}>{m}</option>
             ))}
@@ -4622,13 +4777,13 @@ const ProductsView = ({ products = [], onEdit, onCreate, onDelete, onImportSucce
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Variante</label>
+          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">{t('Variante')}</label>
           <select 
             className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-4 py-2.5 text-xs font-bold outline-none focus:border-blue-600 focus:bg-white transition-all"
             value={filters.variant} 
             onChange={e => setFilters({...filters, variant: e.target.value})}
           >
-            <option value="">Todas las variantes</option>
+            <option value="">{t('Todas las variantes')}</option>
             {uniqueVariants.map(v => (
               <option key={v} value={v}>{v}</option>
             ))}
@@ -4640,7 +4795,7 @@ const ProductsView = ({ products = [], onEdit, onCreate, onDelete, onImportSucce
             onClick={() => { setQuickFilter('all'); setFilters({ search: '', manufacturer: '', model: '', variant: '', category: '', type: '' }); }}
             className="w-full bg-slate-100 hover:bg-slate-200 text-slate-700 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2"
           >
-            <RefreshCw size={14} /> Limpiar Filtros
+            <RefreshCw size={14} /> {t('Limpiar Filtros')}
           </button>
         </div>
       </div>
@@ -4662,17 +4817,17 @@ const ProductsView = ({ products = [], onEdit, onCreate, onDelete, onImportSucce
                 {p.stock_available || 0}
               </span>
             </td>
-            <td className="px-8 py-5 text-slate-500 font-bold text-xs uppercase tracking-wider">{p.category || 'General'}</td>
+            <td className="px-8 py-5 text-slate-500 font-bold text-xs uppercase tracking-wider">{p.category || t('General')}</td>
             <td className="px-8 py-5">
               <span className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest ${p.is_serialized ? 'bg-blue-50 text-blue-600 border border-blue-100' : 'bg-slate-100 text-slate-500'}`}>
-                {p.is_serialized ? 'Serializado' : 'No Ser.'}
+                {p.is_serialized ? t('Serializado') : t('No Ser.')}
               </span>
             </td>
             {canEdit && (
               <td className="px-8 py-5">
                 <div className="flex items-center gap-2">
-                  <button onClick={() => onEdit(p)} className="p-2 hover:bg-blue-50 text-slate-400 hover:text-blue-600 rounded-xl transition-all" title="Editar Producto"><Settings2 size={16} /></button>
-                  <button onClick={() => onDelete(p)} className="p-2 hover:bg-rose-50 text-slate-400 hover:text-rose-600 rounded-xl transition-all" title="Eliminar Producto"><Trash2 size={16} /></button>
+                  <button onClick={() => onEdit(p)} className="p-2 hover:bg-blue-50 text-slate-400 hover:text-blue-600 rounded-xl transition-all" title={t('Editar Producto')}><Settings2 size={16} /></button>
+                  <button onClick={() => onDelete(p)} className="p-2 hover:bg-rose-50 text-slate-400 hover:text-rose-600 rounded-xl transition-all" title={t('Eliminar Producto')}><Trash2 size={16} /></button>
                 </div>
               </td>
             )}
@@ -4697,34 +4852,34 @@ const DataCollectionView = ({ collections, onEdit, onCreate }) => {
   return (
     <div className="space-y-8">
       <div className="flex justify-between items-end">
-        <PageHeader title="Colección de Datos" subtitle={`${filtered.length} flujos configurados`} />
+        <PageHeader title={t('Colección de Datos')} subtitle={`${filtered.length} flujos configurados`} />
         <div className="flex gap-2 bg-slate-100 p-1.5 rounded-2xl mb-10">
           {['onboarding', 'standalone', 'client-linked'].map(f => (
             <button key={f} onClick={() => setFilter(f)} className={`px-6 py-2.5 rounded-xl text-[12px] font-black uppercase tracking-widest transition-all ${filter === f ? 'bg-white text-emerald-600 shadow-sm' : 'text-slate-400 hover:text-slate-600'}`}>{f.charAt(0).toUpperCase() + f.slice(1)}</button>
           ))}
         </div>
       </div>
-      <div className="flex justify-end mb-4"><button onClick={onCreate} className="flex items-center gap-2 bg-emerald-600 text-white px-8 py-4 rounded-2xl font-black uppercase tracking-widest text-[12px] shadow-lg shadow-emerald-600/20 hover:scale-105 transition-all"><Plus size={16} /> Nuevo Formulario</button></div>
-      <Table cols={['Nombre del Flujo', 'Campos', 'Estado', 'Acciones']} rows={filtered} render={c => (<><td className="px-8 py-5 font-bold text-slate-800">{c.name}</td><td className="px-8 py-5 text-slate-400">{(c.questions_json || []).length} campos</td><td className="px-8 py-5"><Badge status={c.status} /></td><td className="px-8 py-5"><button onClick={() => onEdit(c)} className="p-2 hover:bg-emerald-50 text-slate-300 hover:text-emerald-600 rounded-lg transition-all"><Settings2 size={16} /></button></td></>)} />
+      <div className="flex justify-end mb-4"><button onClick={onCreate} className="flex items-center gap-2 bg-emerald-600 text-white px-8 py-4 rounded-2xl font-black uppercase tracking-widest text-[12px] shadow-lg shadow-emerald-600/20 hover:scale-105 transition-all"><Plus size={16} /> {t('Nuevo Formulario')}</button></div>
+      <Table cols={['Nombre del Flujo', 'Campos', 'Estado', 'Acciones']} rows={filtered} render={c => (<><td className="px-8 py-5 font-bold text-slate-800">{c.name}</td><td className="px-8 py-5 text-slate-400">{(c.questions_json || []).length} {t('campos')}</td><td className="px-8 py-5"><Badge status={c.status} /></td><td className="px-8 py-5"><button onClick={() => onEdit(c)} className="p-2 hover:bg-emerald-50 text-slate-300 hover:text-emerald-600 rounded-lg transition-all"><Settings2 size={16} /></button></td></>)} />
     </div>
   );
 };
 
 const SyncView = ({ onSync, loading }) => (
   <div className="space-y-8">
-    <PageHeader title="Sincronización" subtitle="Puente de Datos Upya ↔ Bantos" />
+    <PageHeader title={t('Sincronización')} subtitle="Puente de Datos Upya ↔ Bantos" />
     <div className="bg-white p-16 rounded-[40px] border border-slate-100 shadow-sm text-center">
       <div className="w-20 h-20 bg-blue-50 rounded-[28px] flex items-center justify-center mx-auto mb-8"><RefreshCw size={40} className={`text-blue-600 ${loading ? 'animate-spin' : ''}`} /></div>
-      <h3 className="text-2xl font-black text-slate-900 tracking-tighter mb-3">Sincronización Maestra</h3>
-      <p className="text-slate-400 font-medium mb-10 max-w-md mx-auto">Descarga en cascada de Clientes, Contratos, Inventario y Formularios desde el entorno de producción Upya.</p>
-      <button onClick={onSync} disabled={loading} className="bg-blue-600 text-white px-14 py-5 rounded-2xl font-black uppercase tracking-widest text-[11px] shadow-xl shadow-blue-600/30 hover:scale-105 active:scale-95 transition-all disabled:opacity-50">{loading ? 'Descargando datos...' : 'Iniciar Sincronización'}</button>
+      <h3 className="text-2xl font-black text-slate-900 tracking-tighter mb-3">{t('Sincronización Maestra')}</h3>
+      <p className="text-slate-400 font-medium mb-10 max-w-md mx-auto">{t('Descarga en cascada de Clientes, Contratos, Inventario y Formularios desde el entorno de producción Upya.')}</p>
+      <button onClick={onSync} disabled={loading} className="bg-blue-600 text-white px-14 py-5 rounded-2xl font-black uppercase tracking-widest text-[11px] shadow-xl shadow-blue-600/30 hover:scale-105 active:scale-95 transition-all disabled:opacity-50">{loading ? t('Descargando datos...') : t('Iniciar Sincronización')}</button>
     </div>
   </div>
 );
 
 const AuditView = ({ audit }) => (
   <div className="space-y-8">
-    <PageHeader title="Auditoría" subtitle={`${audit.length} registros de trazabilidad operativa`} />
+    <PageHeader title={t('Auditoría')} subtitle={`${audit.length} registros de trazabilidad operativa`} />
     <Table cols={['Fecha', 'Usuario', 'Tipo', 'ID Recurso', 'Detalle', 'Estado']} rows={audit} render={r => {
       let detailText = '—';
       let detailFull = '';
@@ -4751,8 +4906,8 @@ const AuditView = ({ audit }) => (
       return (
         <>
           <td className="px-8 py-5 text-slate-400 text-sm">{r.fecha_registro ? new Date(r.fecha_registro).toLocaleString('es-MX') : '—'}</td>
-          <td className="px-8 py-5 font-bold">{r.cliente || 'Sistema'}</td>
-          <td className="px-8 py-5 font-black text-[12px] uppercase tracking-wider text-blue-600">{r.tipo || 'SYNC'}</td>
+          <td className="px-8 py-5 font-bold">{r.cliente || t('Sistema')}</td>
+          <td className="px-8 py-5 font-black text-[12px] uppercase tracking-wider text-blue-600">{r.tipo || t('SYNC')}</td>
           <td className="px-8 py-5 font-mono text-slate-400 text-sm">{r.ref_contrato}</td>
           <td className="px-8 py-5 text-sm text-slate-500 max-w-xs truncate" title={detailFull}>{detailText}</td>
           <td className="px-8 py-5"><Badge status={r.estado} /></td>
@@ -4785,8 +4940,8 @@ const TrustonicDeviceModal = ({ isOpen, onClose, device, onSave }) => {
           <div className="flex items-center gap-4">
             <div className="w-12 h-12 bg-blue-600 rounded-2xl flex items-center justify-center text-white shadow-lg shadow-blue-600/20"><Smartphone size={24} /></div>
             <div>
-              <h3 className="text-xl font-black text-slate-900 tracking-tighter">{device ? 'Editar Dispositivo' : 'Nuevo Dispositivo'}</h3>
-              <p className="text-slate-400 text-[12px] font-bold uppercase tracking-widest mt-0.5">Portal de Gestión Trustonic</p>
+              <h3 className="text-xl font-black text-slate-900 tracking-tighter">{device ? t('Editar Dispositivo') : t('Nuevo Dispositivo')}</h3>
+              <p className="text-slate-400 text-[12px] font-bold uppercase tracking-widest mt-0.5">{t('Portal de Gestión Trustonic')}</p>
             </div>
           </div>
           <button onClick={onClose} className="p-3 hover:bg-white rounded-2xl transition-all text-slate-400"><X size={20} /></button>
@@ -4796,41 +4951,41 @@ const TrustonicDeviceModal = ({ isOpen, onClose, device, onSave }) => {
           <div className="col-span-2 space-y-8">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div className="space-y-2">
-                <label className="text-[12px] font-black uppercase tracking-widest text-slate-400 ml-1">IMEI 1 (*)</label>
+                <label className="text-[12px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('IMEI 1 (*)')}</label>
                 <input type="text" disabled={!!device} className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl py-4 px-6 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all disabled:opacity-50 text-base" value={formData.imei1} onChange={e => setFormData({...formData, imei1: e.target.value})} placeholder="3524..." />
               </div>
               <div className="space-y-2">
-                <label className="text-[12px] font-black uppercase tracking-widest text-slate-400 ml-1">IMEI 2</label>
-                <input type="text" disabled={!!device} className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl py-4 px-6 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all disabled:opacity-50 text-base" value={formData.imei2} onChange={e => setFormData({...formData, imei2: e.target.value})} placeholder="Opcional" />
+                <label className="text-[12px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('IMEI 2')}</label>
+                <input type="text" disabled={!!device} className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl py-4 px-6 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all disabled:opacity-50 text-base" value={formData.imei2} onChange={e => setFormData({...formData, imei2: e.target.value})} placeholder={t('Opcional')} />
               </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div className="space-y-2">
-                <label className="text-[12px] font-black uppercase tracking-widest text-slate-400 ml-1">Servicio</label>
+                <label className="text-[12px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Servicio')}</label>
                 <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl py-4 px-6 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.service} onChange={e => setFormData({...formData, service: e.target.value})}>
-                  <option>Prepago</option><option>Pospago</option><option>Inventario</option>
+                  <option>{t('Prepago')}</option><option>{t('Pospago')}</option><option>{t('Inventario')}</option>
                 </select>
               </div>
               <div className="space-y-2">
-                <label className="text-[12px] font-black uppercase tracking-widest text-slate-400 ml-1">Estado</label>
+                <label className="text-[12px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Estado')}</label>
                 <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl py-4 px-6 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.status} onChange={e => setFormData({...formData, status: e.target.value})}>
-                  <option>Inactivo</option><option>Listo para su uso</option><option>Activo</option><option>Bloqueado</option><option>Liberado</option>
+                  <option>{t('Inactivo')}</option><option>{t('Listo para su uso')}</option><option>{t('Activo')}</option><option>{t('Bloqueado')}</option><option>{t('Liberado')}</option>
                 </select>
               </div>
             </div>
 
             <div className="grid grid-cols-3 gap-6">
               <div className="space-y-2">
-                <label className="text-[12px] font-black uppercase tracking-widest text-slate-400 ml-1">Marca</label>
-                <input type="text" className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl py-4 px-6 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.brand} onChange={e => setFormData({...formData, brand: e.target.value})} placeholder="Samsung" />
+                <label className="text-[12px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Marca')}</label>
+                <input type="text" className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl py-4 px-6 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.brand} onChange={e => setFormData({...formData, brand: e.target.value})} placeholder={t('Samsung')} />
               </div>
               <div className="space-y-2">
-                <label className="text-[12px] font-black uppercase tracking-widest text-slate-400 ml-1">Modelo</label>
+                <label className="text-[12px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Modelo')}</label>
                 <input type="text" className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl py-4 px-6 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.model} onChange={e => setFormData({...formData, model: e.target.value})} placeholder="A14" />
               </div>
               <div className="space-y-2">
-                <label className="text-[12px] font-black uppercase tracking-widest text-slate-400 ml-1">Expiración</label>
+                <label className="text-[12px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Expiración')}</label>
                 <input type="date" className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl py-4 px-6 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.expiration_date} onChange={e => setFormData({...formData, expiration_date: e.target.value})} />
               </div>
             </div>
@@ -4839,22 +4994,22 @@ const TrustonicDeviceModal = ({ isOpen, onClose, device, onSave }) => {
           {/* Información de Control Interno */}
           <div className="bg-slate-50 rounded-[32px] p-5 md:p-8 space-y-6 border border-slate-100">
             <div>
-              <p className="text-[11px] font-black text-blue-600 uppercase tracking-[0.2em] mb-4">Control Interno</p>
+              <p className="text-[11px] font-black text-blue-600 uppercase tracking-[0.2em] mb-4">{t('Control Interno')}</p>
               <div className="space-y-5">
                 <div>
-                  <label className="block text-[12px] font-black text-slate-400 uppercase tracking-widest mb-1">ID del Dispositivo</label>
-                  <p className="font-mono text-base font-bold text-slate-600">{device?.id || 'Nuevo'}</p>
+                  <label className="block text-[12px] font-black text-slate-400 uppercase tracking-widest mb-1">{t('ID del Dispositivo')}</label>
+                  <p className="font-mono text-base font-bold text-slate-600">{device?.id || t('Nuevo')}</p>
                 </div>
                 <div>
-                  <label className="block text-[12px] font-black text-slate-400 uppercase tracking-widest mb-1">Visto por primera vez</label>
+                  <label className="block text-[12px] font-black text-slate-400 uppercase tracking-widest mb-1">{t('Visto por primera vez')}</label>
                   <p className="text-base font-bold text-slate-600">{device?.created_at ? new Date(device.created_at).toLocaleString() : '—'}</p>
                 </div>
                 <div>
-                  <label className="block text-[12px] font-black text-slate-400 uppercase tracking-widest mb-1">Último cambio</label>
+                  <label className="block text-[12px] font-black text-slate-400 uppercase tracking-widest mb-1">{t('Último cambio')}</label>
                   <p className="text-base font-bold text-slate-600">{device?.last_change ? new Date(device.last_change).toLocaleString() : '—'}</p>
                 </div>
                 <div>
-                  <label className="block text-[12px] font-black text-slate-400 uppercase tracking-widest mb-1">Última conexión</label>
+                  <label className="block text-[12px] font-black text-slate-400 uppercase tracking-widest mb-1">{t('Última conexión')}</label>
                   <p className="text-base font-bold text-slate-600">{device?.last_connection ? new Date(device.last_connection).toLocaleString() : '—'}</p>
                 </div>
               </div>
@@ -4862,15 +5017,15 @@ const TrustonicDeviceModal = ({ isOpen, onClose, device, onSave }) => {
             <div className="pt-6 border-t border-slate-200">
               <div className="flex items-center gap-2 text-slate-400">
                 <ShieldCheck size={14} />
-                <p className="text-[11px] font-bold uppercase tracking-widest">Datos Automáticos</p>
+                <p className="text-[11px] font-bold uppercase tracking-widest">{t('Datos Automáticos')}</p>
               </div>
             </div>
           </div>
         </div>
 
         <div className="p-5 md:p-8 bg-white border-t border-slate-100 flex justify-end gap-4">
-          <button onClick={onClose} className="px-8 py-4 font-black uppercase tracking-widest text-[11px] text-slate-400 hover:text-slate-600 transition-all">Cancelar</button>
-          <button onClick={() => onSave(formData)} className="px-10 py-4 bg-blue-600 hover:bg-blue-700 text-white rounded-2xl font-black uppercase tracking-widest text-[11px] shadow-xl shadow-blue-600/20 transition-all active:scale-95">Guardar Cambios</button>
+          <button onClick={onClose} className="px-8 py-4 font-black uppercase tracking-widest text-[11px] text-slate-400 hover:text-slate-600 transition-all">{t('Cancelar')}</button>
+          <button onClick={() => onSave(formData)} className="px-10 py-4 bg-blue-600 hover:bg-blue-700 text-white rounded-2xl font-black uppercase tracking-widest text-[11px] shadow-xl shadow-blue-600/20 transition-all active:scale-95">{t('Guardar Cambios')}</button>
         </div>
       </motion.div>
     </div>
@@ -4945,7 +5100,7 @@ const TrustonicActionModal = ({ isOpen, onClose, device, actionType, onConfirm, 
             </div>
             <div>
               <h3 className="text-lg font-black text-slate-900">{meta.name}</h3>
-              <p className="text-xs font-mono font-bold text-slate-400">IMEI: {device.imei1}</p>
+              <p className="text-xs font-mono font-bold text-slate-400">{t('IMEI:')} {device.imei1}</p>
             </div>
           </div>
           <button onClick={onClose} className="p-2 text-slate-400 hover:text-slate-700 rounded-xl bg-slate-50"><X size={18} /></button>
@@ -4954,7 +5109,7 @@ const TrustonicActionModal = ({ isOpen, onClose, device, actionType, onConfirm, 
         <form onSubmit={handleSubmit} className="space-y-4">
           {(actionType === 'lock' || actionType === 'lock_message') && (
             <div>
-              <label className="block text-[10px] font-black uppercase text-slate-400 tracking-widest mb-1.5 ml-1">Mensaje en Pantalla del Teléfono</label>
+              <label className="block text-[10px] font-black uppercase text-slate-400 tracking-widest mb-1.5 ml-1">{t('Mensaje en Pantalla del Teléfono')}</label>
               <input 
                 type="text" 
                 required
@@ -4968,7 +5123,7 @@ const TrustonicActionModal = ({ isOpen, onClose, device, actionType, onConfirm, 
           {actionType === 'notificar' && (
             <>
               <div>
-                <label className="block text-[10px] font-black uppercase text-slate-400 tracking-widest mb-1.5 ml-1">Título Notificación</label>
+                <label className="block text-[10px] font-black uppercase text-slate-400 tracking-widest mb-1.5 ml-1">{t('Título Notificación')}</label>
                 <input 
                   type="text" 
                   required
@@ -4978,7 +5133,7 @@ const TrustonicActionModal = ({ isOpen, onClose, device, actionType, onConfirm, 
                 />
               </div>
               <div>
-                <label className="block text-[10px] font-black uppercase text-slate-400 tracking-widest mb-1.5 ml-1">Mensaje Notificación</label>
+                <label className="block text-[10px] font-black uppercase text-slate-400 tracking-widest mb-1.5 ml-1">{t('Mensaje Notificación')}</label>
                 <textarea 
                   required
                   rows={2}
@@ -4992,7 +5147,7 @@ const TrustonicActionModal = ({ isOpen, onClose, device, actionType, onConfirm, 
 
           {actionType === 'liberar' && (
             <div>
-              <label className="block text-[10px] font-black uppercase text-slate-400 tracking-widest mb-1.5 ml-1">Motivo de Liberación</label>
+              <label className="block text-[10px] font-black uppercase text-slate-400 tracking-widest mb-1.5 ml-1">{t('Motivo de Liberación')}</label>
               <input 
                 type="text" 
                 required
@@ -5005,11 +5160,11 @@ const TrustonicActionModal = ({ isOpen, onClose, device, actionType, onConfirm, 
 
           {actionType === 'transfer_tenant' && (
             <div>
-              <label className="block text-[10px] font-black uppercase text-slate-400 tracking-widest mb-1.5 ml-1">ID del Tenant Destino</label>
+              <label className="block text-[10px] font-black uppercase text-slate-400 tracking-widest mb-1.5 ml-1">{t('ID del Tenant Destino')}</label>
               <input 
                 type="text" 
                 required
-                placeholder="Ejemplo: sotelo, tests, c-romel..."
+                placeholder={t('Ejemplo: sotelo, tests, c-romel...')}
                 className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs font-bold outline-none focus:border-blue-600 focus:bg-white transition-all"
                 value={targetTenantId}
                 onChange={e => setTargetTenantId(e.target.value)}
@@ -5020,12 +5175,12 @@ const TrustonicActionModal = ({ isOpen, onClose, device, actionType, onConfirm, 
           {/* CAMPO DE COMENTARIO OBLIGATORIO PARA TODAS LAS ACCIONES */}
           <div>
             <label className="block text-[10px] font-black uppercase text-slate-400 tracking-widest mb-1.5 ml-1">
-              Comentario / Justificación de la Acción <span className="text-red-500">*</span>
+              {t('Comentario / Justificación de la Acción')} <span className="text-red-500">*</span>
             </label>
             <textarea 
               required
               rows={3}
-              placeholder="Escriba un comentario u observación sobre esta operación..."
+              placeholder={t('Escriba un comentario u observación sobre esta operación...')}
               className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs font-bold outline-none focus:border-blue-600 focus:bg-white transition-all"
               value={comment}
               onChange={e => setComment(e.target.value)}
@@ -5038,14 +5193,14 @@ const TrustonicActionModal = ({ isOpen, onClose, device, actionType, onConfirm, 
               onClick={onClose} 
               className="px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-widest text-slate-500 hover:bg-slate-100 transition-all"
             >
-              Cancelar
+              {t('Cancelar')}
             </button>
             <button 
               type="submit" 
               disabled={loading}
               className="px-6 py-2.5 rounded-xl text-xs font-black uppercase tracking-widest bg-blue-600 text-white shadow-lg shadow-blue-600/20 hover:bg-blue-700 transition-all active:scale-95 disabled:opacity-50"
             >
-              {loading ? 'Ejecutando...' : 'Confirmar y Ejecutar'}
+              {loading ? t('Ejecutando...') : t('Confirmar y Ejecutar')}
             </button>
           </div>
         </form>
@@ -5061,6 +5216,9 @@ const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit, onCrea
   const [openMenuImei, setOpenMenuImei] = useState(null);
   const [actionModalState, setActionModalState] = useState({ open: false, device: null, actionType: null });
   const [executingAction, setExecutingAction] = useState(false);
+  const _r = (session?.role || '').toLowerCase();
+  const _sr = (session?.scope_role || '').toUpperCase();
+  const canAct = !(['agent', 'agente', 'manager', 'gerente'].includes(_r) || _sr === 'MANAGER' || _sr === 'AGENT') || _r === 'admin' || _r === 'superadmin';
 
   const getExpirationText = (device) => {
     if (logs && logs.length > 0) {
@@ -5233,7 +5391,7 @@ const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit, onCrea
   return (
     <div className="space-y-8">
       <PageHeader 
-        title="Dispositivos Trustonic (Smartphones)" 
+        title={t('Dispositivos Trustonic (Smartphones)')} 
         subtitle="Inventario e inspección de seguridad en tiempo real" 
         action={
           <div className="flex gap-3">
@@ -5243,7 +5401,7 @@ const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit, onCrea
               className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-2xl font-black text-xs uppercase tracking-widest shadow-xl shadow-blue-600/20 transition-all active:scale-95 disabled:opacity-50"
             >
               <RefreshCw size={16} className={syncing || executingAction ? 'animate-spin' : ''} /> 
-              {syncing ? 'Sincronizando...' : executingAction ? 'Procesando...' : 'Sincronizar Trustonic'}
+              {syncing ? t('Sincronizando...') : executingAction ? t('Procesando...') : t('Sincronizar Trustonic')}
             </button>
           </div>
         } 
@@ -5257,7 +5415,7 @@ const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit, onCrea
             filters.service === '' ? 'bg-slate-900 text-white shadow-lg shadow-slate-900/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>Todos los Dispositivos</span>
+          <span>{t('Todos los Dispositivos')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${filters.service === '' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'}`}>{counts.total}</span>
         </button>
 
@@ -5267,7 +5425,7 @@ const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit, onCrea
             filters.service === 'Prepago' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>Prepago</span>
+          <span>{t('Prepago')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${filters.service === 'Prepago' ? 'bg-white/20 text-white' : 'bg-blue-50 text-blue-700'}`}>{counts.prepago}</span>
         </button>
 
@@ -5277,7 +5435,7 @@ const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit, onCrea
             filters.service === 'Pospago' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>Pospago</span>
+          <span>{t('Pospago')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${filters.service === 'Pospago' ? 'bg-white/20 text-white' : 'bg-indigo-50 text-indigo-700'}`}>{counts.pospago}</span>
         </button>
 
@@ -5287,7 +5445,7 @@ const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit, onCrea
             filters.service === 'Liberado' ? 'bg-teal-600 text-white shadow-lg shadow-teal-600/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>Liberados</span>
+          <span>{t('Liberados')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${filters.service === 'Liberado' ? 'bg-white/20 text-white' : 'bg-teal-50 text-teal-700'}`}>{counts.liberado}</span>
         </button>
 
@@ -5297,7 +5455,7 @@ const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit, onCrea
             filters.service === 'Inventario' ? 'bg-amber-600 text-white shadow-lg shadow-amber-600/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
           }`}
         >
-          <span>Inventario / Inactivo</span>
+          <span>{t('Inventario / Inactivo')}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${filters.service === 'Inventario' ? 'bg-white/20 text-white' : 'bg-amber-50 text-amber-700'}`}>{counts.inventario}</span>
         </button>
       </div>
@@ -5305,7 +5463,7 @@ const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit, onCrea
       {/* Barra de Filtros Avanzada tipo Portal Trustonic */}
       <div className="bg-white p-5 rounded-[28px] border border-slate-100 shadow-sm grid grid-cols-1 md:grid-cols-5 gap-4 items-end">
         <div className="flex flex-col gap-1.5">
-          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">IMEI</label>
+          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">{t('IMEI')}</label>
           <div className="relative">
             <input 
               type="text" 
@@ -5319,13 +5477,13 @@ const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit, onCrea
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Servicio</label>
+          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">{t('Servicio')}</label>
           <select 
             className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-4 py-2.5 text-xs font-bold outline-none focus:border-blue-600 focus:bg-white transition-all"
             value={filters.service} 
             onChange={e => setFilters({...filters, service: e.target.value})}
           >
-            <option value="">Todos los servicios</option>
+            <option value="">{t('Todos los servicios')}</option>
             {availableServices.map(s => (
               <option key={s} value={s}>{s}</option>
             ))}
@@ -5333,13 +5491,13 @@ const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit, onCrea
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Marca</label>
+          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">{t('Marca')}</label>
           <select 
             className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-4 py-2.5 text-xs font-bold outline-none focus:border-blue-600 focus:bg-white transition-all"
             value={filters.brand} 
             onChange={e => setFilters({...filters, brand: e.target.value})}
           >
-            <option value="">Todas las marcas</option>
+            <option value="">{t('Todas las marcas')}</option>
             {availableBrands.map(b => (
               <option key={b} value={b}>{b}</option>
             ))}
@@ -5347,18 +5505,18 @@ const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit, onCrea
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Estado Actual</label>
+          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">{t('Estado Actual')}</label>
           <select 
             className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-4 py-2.5 text-xs font-bold outline-none focus:border-blue-600 focus:bg-white transition-all"
             value={filters.status} 
             onChange={e => setFilters({...filters, status: e.target.value})}
           >
-            <option value="">Todos los estados</option>
-            <option value="Activo">Activo</option>
-            <option value="Bloqueado">Bloqueado</option>
-            <option value="Liberado">Liberado</option>
-            <option value="Inactivo">Inactivo</option>
-            <option value="Listo para su uso">Listo para su uso</option>
+            <option value="">{t('Todos los estados')}</option>
+            <option value="Activo">{t('Activo')}</option>
+            <option value="Bloqueado">{t('Bloqueado')}</option>
+            <option value="Liberado">{t('Liberado')}</option>
+            <option value="Inactivo">{t('Inactivo')}</option>
+            <option value="Listo para su uso">{t('Listo para su uso')}</option>
           </select>
         </div>
 
@@ -5367,14 +5525,14 @@ const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit, onCrea
             onClick={() => setFilters({ imei: '', service: '', status: '', brand: '', model: '' })}
             className="w-full bg-slate-100 hover:bg-slate-200 text-slate-700 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2"
           >
-            <RefreshCw size={14} /> Limpiar Filtros
+            <RefreshCw size={14} /> {t('Limpiar Filtros')}
           </button>
         </div>
       </div>
 
       {/* Tabla de Dispositivos tipo Trustonic Portal */}
       <Table 
-        cols={['IMEI 1', 'IMEI 2', 'Servicio', 'Estado actual', 'Marca', 'Modelo', 'Fecha de caducidad', 'Última conexión', 'Acciones']} 
+        cols={['IMEI 1', 'IMEI 2', 'Servicio', 'Estado actual', 'Marca', 'Modelo', 'Fecha de caducidad', 'Última conexión', ...(canAct ? ['Acciones'] : [])]} 
         rows={filteredDevices} 
         render={d => (
           <>
@@ -5386,7 +5544,7 @@ const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit, onCrea
                 (d.service || '').toLowerCase().includes('prepago') ? 'bg-blue-50 text-blue-700' :
                 'bg-slate-100 text-slate-600'
               }`}>
-                {d.service || 'Desconocido'}
+                {d.service || t('Desconocido')}
               </span>
             </td>
             <td className="px-8 py-5">
@@ -5396,19 +5554,19 @@ const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit, onCrea
             <td className="px-8 py-5 text-slate-600 font-bold text-sm">{d.model || '—'}</td>
             <td className="px-8 py-5 text-xs text-slate-500 font-bold max-w-[200px] leading-relaxed truncate whitespace-normal">{getExpirationText(d)}</td>
             <td className="px-8 py-5 text-xs text-slate-500 font-bold">{formatDate(d.last_connection)}</td>
-            <td className="px-8 py-5">
+            {canAct && <td className="px-8 py-5">
               <div className="flex items-center gap-2">
                 <button 
                   onClick={() => setSelectedDevice(d)} 
                   className="p-2 bg-slate-50 hover:bg-blue-50 text-slate-400 hover:text-blue-600 rounded-xl transition-all border border-slate-100"
-                  title="Ver Detalle"
+                  title={t('Ver Detalle')}
                 >
                   <Eye size={16} />
                 </button>
                 <button 
                   onClick={() => onEdit(d)} 
                   className="p-2 bg-slate-50 hover:bg-blue-50 text-slate-400 hover:text-blue-600 rounded-xl transition-all border border-slate-100"
-                  title="Editar Dispositivo"
+                  title={t('Editar Dispositivo')}
                 >
                   <Edit size={16} />
                 </button>
@@ -5423,7 +5581,7 @@ const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit, onCrea
                     className={`p-2 rounded-xl transition-all border ${
                       openMenuImei === d.imei1 ? 'bg-blue-600 text-white border-blue-600 shadow-md' : 'bg-slate-50 hover:bg-blue-50 text-slate-600 hover:text-blue-600 border-slate-100'
                     }`}
-                    title="Opciones Trustonic"
+                    title={t('Opciones Trustonic')}
                   >
                     <MoreVertical size={16} />
                   </button>
@@ -5433,19 +5591,19 @@ const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit, onCrea
                       className="absolute right-0 mt-2 w-52 bg-white rounded-2xl shadow-2xl border border-slate-100 z-50 py-2 divide-y divide-slate-100 text-left font-bold text-xs"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <div className="px-3 py-1.5 text-[9px] font-black uppercase text-slate-400 tracking-wider">Acciones Trustonic</div>
+                      <div className="px-3 py-1.5 text-[9px] font-black uppercase text-slate-400 tracking-wider">{t('Acciones Trustonic')}</div>
                       <div className="py-1">
                         <button 
                           onClick={() => handleOpenActionModal('lock', d)} 
                           className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-rose-50 text-slate-700 hover:text-rose-600 transition-colors"
                         >
-                          <Lock size={14} className="text-rose-500" /> Lock (Bloquear)
+                          <Lock size={14} className="text-rose-500" /> {t('Lock (Bloquear)')}
                         </button>
                         <button 
                           onClick={() => handleOpenActionModal('unlock', d)} 
                           className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-emerald-50 text-slate-700 hover:text-emerald-600 transition-colors"
                         >
-                          <Unlock size={14} className="text-emerald-500" /> UnLock (Desbloquear)
+                          <Unlock size={14} className="text-emerald-500" /> {t('UnLock (Desbloquear)')}
                         </button>
                         {/* <button 
                           onClick={() => handleOpenActionModal('inhabilitar', d)} 
@@ -5457,7 +5615,7 @@ const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit, onCrea
                           onClick={() => handleOpenActionModal('liberar', d)} 
                           className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-indigo-50 text-slate-700 hover:text-indigo-600 transition-colors"
                         >
-                          <CheckCircle2 size={14} className="text-indigo-500" /> Liberar
+                          <CheckCircle2 size={14} className="text-indigo-500" /> {t('Liberar')}
                         </button>
                       </div>
                       <div className="py-1">
@@ -5465,26 +5623,26 @@ const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit, onCrea
                           onClick={() => handleOpenActionModal('notificar', d)} 
                           className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-blue-50 text-slate-700 hover:text-blue-600 transition-colors"
                         >
-                          <Bell size={14} className="text-blue-500" /> Notificar
+                          <Bell size={14} className="text-blue-500" /> {t('Notificar')}
                         </button>
                         <button 
                           onClick={() => handleOpenActionModal('pin_unlock', d)} 
                           className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-cyan-50 text-slate-700 hover:text-cyan-600 transition-colors"
                         >
-                          <KeyRound size={14} className="text-cyan-500" /> PIN Unlock
+                          <KeyRound size={14} className="text-cyan-500" /> {t('PIN Unlock')}
                         </button>
                         <button 
                           onClick={() => handleOpenActionModal('lock_message', d)} 
                           className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-purple-50 text-slate-700 hover:text-purple-600 transition-colors"
                         >
-                          <MessageSquare size={14} className="text-purple-500" /> Lock Message
+                          <MessageSquare size={14} className="text-purple-500" /> {t('Lock Message')}
                         </button>
                       </div>
                     </div>
                   )}
                 </div>
               </div>
-            </td>
+            </td>}
           </>
         )} 
       />
@@ -5505,7 +5663,7 @@ const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit, onCrea
           <div className="bg-white rounded-[32px] w-full max-w-lg shadow-2xl p-8 space-y-6">
             <div className="flex justify-between items-center border-b border-slate-100 pb-4">
               <div>
-                <h3 className="text-xl font-black text-slate-900">Detalle de Dispositivo</h3>
+                <h3 className="text-xl font-black text-slate-900">{t('Detalle de Dispositivo')}</h3>
                 <p className="text-xs text-slate-400 font-bold font-mono mt-0.5">{selectedDevice.imei1}</p>
               </div>
               <button onClick={() => setSelectedDevice(null)} className="p-2 text-slate-400 hover:text-slate-700 rounded-xl bg-slate-50"><X size={18} /></button>
@@ -5513,41 +5671,41 @@ const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit, onCrea
             <div className="space-y-4 text-sm font-bold text-slate-700">
               <div className="grid grid-cols-2 gap-4 bg-slate-50 p-4 rounded-2xl">
                 <div>
-                  <p className="text-[10px] font-black uppercase text-slate-400">IMEI 1</p>
+                  <p className="text-[10px] font-black uppercase text-slate-400">{t('IMEI 1')}</p>
                   <p className="font-mono text-blue-600">{selectedDevice.imei1}</p>
                 </div>
                 <div>
-                  <p className="text-[10px] font-black uppercase text-slate-400">IMEI 2</p>
+                  <p className="text-[10px] font-black uppercase text-slate-400">{t('IMEI 2')}</p>
                   <p className="font-mono text-slate-500">{selectedDevice.imei2 || '—'}</p>
                 </div>
                 <div>
-                  <p className="text-[10px] font-black uppercase text-slate-400">Servicio</p>
+                  <p className="text-[10px] font-black uppercase text-slate-400">{t('Servicio')}</p>
                   <p>{selectedDevice.service || '—'}</p>
                 </div>
                 <div>
-                  <p className="text-[10px] font-black uppercase text-slate-400">Estado Actual</p>
+                  <p className="text-[10px] font-black uppercase text-slate-400">{t('Estado Actual')}</p>
                   <p className="text-emerald-600">{selectedDevice.status || '—'}</p>
                 </div>
                 <div>
-                  <p className="text-[10px] font-black uppercase text-slate-400">Marca</p>
+                  <p className="text-[10px] font-black uppercase text-slate-400">{t('Marca')}</p>
                   <p>{selectedDevice.brand || '—'}</p>
                 </div>
                 <div>
-                  <p className="text-[10px] font-black uppercase text-slate-400">Modelo</p>
+                  <p className="text-[10px] font-black uppercase text-slate-400">{t('Modelo')}</p>
                   <p>{selectedDevice.model || '—'}</p>
                 </div>
                 <div className="col-span-2">
-                  <p className="text-[10px] font-black uppercase text-slate-400">Fecha de caducidad</p>
+                  <p className="text-[10px] font-black uppercase text-slate-400">{t('Fecha de caducidad')}</p>
                   <p>{getExpirationText(selectedDevice)}</p>
                 </div>
                 <div className="col-span-2">
-                  <p className="text-[10px] font-black uppercase text-slate-400">Última Conexión</p>
+                  <p className="text-[10px] font-black uppercase text-slate-400">{t('Última Conexión')}</p>
                   <p>{formatDate(selectedDevice.last_connection)}</p>
                 </div>
               </div>
             </div>
             <div className="flex justify-end pt-2">
-              <button onClick={() => setSelectedDevice(null)} className="bg-blue-600 text-white px-6 py-3 rounded-2xl font-black text-xs uppercase tracking-widest">Cerrar</button>
+              <button onClick={() => setSelectedDevice(null)} className="bg-blue-600 text-white px-6 py-3 rounded-2xl font-black text-xs uppercase tracking-widest">{t('Cerrar')}</button>
             </div>
           </div>
         </div>
@@ -5559,7 +5717,7 @@ const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit, onCrea
 const TermsView = ({ deals, onEdit, onCreate, onDelete }) => (
   <div className="space-y-8">
     <PageHeader 
-      title="Términos & Condiciones (Deals)" 
+      title={t('Términos & Condiciones (Deals)')} 
       subtitle="Gobernanza de planes financieros y términos de venta de Upya" 
     />
     
@@ -5567,21 +5725,21 @@ const TermsView = ({ deals, onEdit, onCreate, onDelete }) => (
       <div className="bg-white p-5 md:p-8 rounded-[32px] border border-slate-100 shadow-sm flex items-center gap-6">
         <div className="w-14 h-14 bg-blue-50 rounded-2xl flex items-center justify-center text-blue-600"><ShieldCheck size={28} /></div>
         <div>
-          <p className="text-[12px] font-black text-slate-400 uppercase tracking-widest">Planes de Contado</p>
+          <p className="text-[12px] font-black text-slate-400 uppercase tracking-widest">{t('Planes de Contado')}</p>
           <p className="text-2xl font-black text-slate-800">{deals.filter(d => d.type === 'Contado' || d.type === 'Fijo' || d.type === 'PAYG').length}</p>
         </div>
       </div>
       <div className="bg-white p-5 md:p-8 rounded-[32px] border border-slate-100 shadow-sm flex items-center gap-6">
         <div className="w-14 h-14 bg-emerald-50 rounded-2xl flex items-center justify-center text-emerald-600"><CreditCard size={28} /></div>
         <div>
-          <p className="text-[12px] font-black text-slate-400 uppercase tracking-widest">Planes a Crédito</p>
+          <p className="text-[12px] font-black text-slate-400 uppercase tracking-widest">{t('Planes a Crédito')}</p>
           <p className="text-2xl font-black text-slate-800">{deals.filter(d => d.type === 'Crédito' || d.type === 'Abono' || d.type === 'INSTALMENTS').length}</p>
         </div>
       </div>
       <div className="bg-white p-5 md:p-8 rounded-[32px] border border-slate-100 shadow-sm flex items-center gap-6">
         <div className="w-14 h-14 bg-slate-50 rounded-2xl flex items-center justify-center text-slate-600"><Tag size={28} /></div>
         <div>
-          <p className="text-[12px] font-black text-slate-400 uppercase tracking-widest">Total Planes</p>
+          <p className="text-[12px] font-black text-slate-400 uppercase tracking-widest">{t('Total Planes')}</p>
           <p className="text-2xl font-black text-slate-800">{deals.length}</p>
         </div>
       </div>
@@ -5589,8 +5747,8 @@ const TermsView = ({ deals, onEdit, onCreate, onDelete }) => (
 
     <div className="bg-white rounded-[40px] border border-slate-100 shadow-sm overflow-hidden">
       <div className="p-5 md:p-8 border-b border-slate-50 bg-slate-50/30 flex justify-between items-center">
-        <p className="text-[11px] font-black text-slate-500 uppercase tracking-widest">Listado de Términos (Homologado con Upya)</p>
-        <button onClick={onCreate} className="flex items-center gap-2 bg-blue-600 text-white px-6 py-2.5 rounded-2xl font-black uppercase tracking-widest text-[11px] shadow-lg shadow-blue-600/20 hover:scale-105 transition-all"><Plus size={14} /> Nuevo Término</button>
+        <p className="text-[11px] font-black text-slate-500 uppercase tracking-widest">{t('Listado de Términos (Homologado con Upya)')}</p>
+        <button onClick={onCreate} className="flex items-center gap-2 bg-blue-600 text-white px-6 py-2.5 rounded-2xl font-black uppercase tracking-widest text-[11px] shadow-lg shadow-blue-600/20 hover:scale-105 transition-all"><Plus size={14} /> {t('Nuevo Término')}</button>
       </div>
       <Table 
         cols={['Tipo', 'Nombre del Plan', 'Estado', 'Acciones']} 
@@ -5604,7 +5762,7 @@ const TermsView = ({ deals, onEdit, onCreate, onDelete }) => (
             <td className="px-8 py-5">
               <div className="flex items-center gap-2 font-black text-[12px] uppercase tracking-wider text-emerald-600">
                 <div className="w-2 h-2 rounded-full bg-emerald-500" />
-                {d.status || 'Active'}
+                {d.status || t('Active')}
               </div>
             </td>
             <td className="px-8 py-5">
@@ -5626,7 +5784,7 @@ const TermsView = ({ deals, onEdit, onCreate, onDelete }) => (
             <div className="flex justify-between items-center pt-4 border-t border-slate-50">
               <div className="flex items-center gap-2 font-black text-[11px] uppercase tracking-wider text-emerald-600">
                 <div className="w-2 h-2 rounded-full bg-emerald-500" />
-                {d.status || 'Active'}
+                {d.status || t('Active')}
               </div>
               <div className="flex gap-2">
                 <button onClick={() => onEdit(d)} className="p-2 hover:bg-blue-50 text-slate-300 hover:text-blue-600 rounded-lg transition-all"><Settings2 size={16} /></button>
@@ -5677,7 +5835,7 @@ const TrustonicLogsView = ({ data, onSync, syncing }) => {
   return (
     <div className="flex flex-col gap-3 md:gap-5 md:p-8 animate-in fade-in slide-in-from-bottom-4 duration-700">
       <PageHeader 
-        title="Auditoría de Dispositivos" 
+        title={t('Auditoría de Dispositivos')} 
         subtitle="Movimientos y operaciones registradas en Trustonic" 
         action={
           <button 
@@ -5686,7 +5844,7 @@ const TrustonicLogsView = ({ data, onSync, syncing }) => {
             className="flex items-center gap-3 bg-blue-600 hover:bg-blue-700 text-white px-8 py-4 rounded-[20px] font-black text-sm uppercase tracking-widest shadow-xl shadow-blue-600/20 transition-all active:scale-95 disabled:opacity-50"
           >
             <RefreshCw size={18} className={syncing ? 'animate-spin' : ''} />
-            {syncing ? 'Sincronizando...' : 'Sincronizar Movimientos'}
+            {syncing ? t('Sincronizando...') : t('Sincronizar Movimientos')}
           </button>
         } 
       />
@@ -5694,12 +5852,12 @@ const TrustonicLogsView = ({ data, onSync, syncing }) => {
       {/* Barra de Filtros */}
       <div className="bg-slate-50/50 p-6 rounded-[24px] border border-slate-100 flex flex-wrap gap-6 items-end">
         <div className="flex-1 min-w-[200px]">
-          <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2 px-1">Buscar por Marca</label>
+          <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2 px-1">{t('Buscar por Marca')}</label>
           <div className="relative">
             <Search size={14} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
             <input 
               type="text" 
-              placeholder="Ej: Samsung..." 
+              placeholder={t('Ej: Samsung...')} 
               value={filters.brand}
               onChange={e => setFilters({...filters, brand: e.target.value})}
               className="w-full pl-10 pr-4 py-3 bg-white border border-slate-200 rounded-xl text-sm font-bold focus:outline-none focus:border-blue-500 transition-colors"
@@ -5707,12 +5865,12 @@ const TrustonicLogsView = ({ data, onSync, syncing }) => {
           </div>
         </div>
         <div className="flex-1 min-w-[200px]">
-          <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2 px-1">Buscar por Modelo</label>
+          <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2 px-1">{t('Buscar por Modelo')}</label>
           <div className="relative">
             <Search size={14} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
             <input 
               type="text" 
-              placeholder="Ej: Galaxy A54..." 
+              placeholder={t('Ej: Galaxy A54...')} 
               value={filters.model}
               onChange={e => setFilters({...filters, model: e.target.value})}
               className="w-full pl-10 pr-4 py-3 bg-white border border-slate-200 rounded-xl text-sm font-bold focus:outline-none focus:border-blue-500 transition-colors"
@@ -5720,12 +5878,12 @@ const TrustonicLogsView = ({ data, onSync, syncing }) => {
           </div>
         </div>
         <div className="flex-1 min-w-[200px]">
-          <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2 px-1">Buscar por IMEI1</label>
+          <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2 px-1">{t('Buscar por IMEI1')}</label>
           <div className="relative">
             <Search size={14} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
             <input 
               type="text" 
-              placeholder="Ingrese IMEI..." 
+              placeholder={t('Ingrese IMEI...')} 
               value={filters.imei1}
               onChange={e => setFilters({...filters, imei1: e.target.value})}
               className="w-full pl-10 pr-4 py-3 bg-white border border-slate-200 rounded-xl text-sm font-bold focus:outline-none focus:border-blue-500 transition-colors"
@@ -5736,7 +5894,7 @@ const TrustonicLogsView = ({ data, onSync, syncing }) => {
           onClick={() => setFilters({ brand: '', model: '', imei1: '' })}
           className="px-6 py-3 text-[11px] font-black uppercase tracking-widest text-slate-400 hover:text-rose-600 transition-colors"
         >
-          Limpiar
+          {t('Limpiar')}
         </button>
       </div>
 
@@ -5747,7 +5905,7 @@ const TrustonicLogsView = ({ data, onSync, syncing }) => {
               <tr className="bg-slate-50/50">
                 {columns.map(col => (
                   <th key={col.key} className="px-6 py-5 text-[11px] font-black uppercase tracking-widest text-slate-400 border-b-2 border-slate-100">
-                    {col.label}
+                    {t(col.label)}
                   </th>
                 ))}
               </tr>
@@ -5782,7 +5940,7 @@ const TrustonicLogsView = ({ data, onSync, syncing }) => {
               {filteredData.length === 0 && (
                 <tr>
                   <td colSpan={columns.length} className="px-6 py-20 text-center text-slate-400 font-medium italic">
-                    {data.length === 0 ? 'No se han registrado movimientos todavía.' : 'No se encontraron resultados para los filtros aplicados.'}
+                    {data.length === 0 ? t('No se han registrado movimientos todavía.') : t('No se encontraron resultados para los filtros aplicados.')}
                   </td>
                 </tr>
               )}
@@ -5879,11 +6037,11 @@ const UsersView = ({ users, structure, session, refreshData }) => {
   return (
     <div className="space-y-8 pb-20">
       <PageHeader 
-        title="Gestión de Usuarios" 
+        title={t('Gestión de Usuarios')} 
         subtitle="Administra los accesos y asigna usuarios a la estructura organizacional"
         action={
           <button onClick={handleOpenNew} className="bg-blue-600 text-white px-6 py-3 rounded-2xl font-black text-xs uppercase tracking-widest shadow-xl shadow-blue-600/30 hover:scale-105 transition-all flex items-center gap-2">
-            <Plus size={16} /> Nuevo Usuario
+            <Plus size={16} /> {t('Nuevo Usuario')}
           </button>
         }
       />
@@ -5894,8 +6052,8 @@ const UsersView = ({ users, structure, session, refreshData }) => {
         render={u => (
           <>
             <td className="px-8 py-5">
-              <p className="font-bold text-slate-700 text-sm">{u.contact_name || u.username || 'Sin Nombre'}</p>
-              <p className="text-xs text-slate-400 font-medium">{u.email || 'Sin correo registrado'}</p>
+              <p className="font-bold text-slate-700 text-sm">{u.contact_name || u.username || t('Sin Nombre')}</p>
+              <p className="text-xs text-slate-400 font-medium">{u.email || t('Sin correo registrado')}</p>
             </td>
             <td className="px-8 py-5">
               <p className="font-mono text-blue-600 font-bold text-xs">{u.username || 'N/A'}</p>
@@ -5905,7 +6063,7 @@ const UsersView = ({ users, structure, session, refreshData }) => {
                 <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-blue-50 text-blue-700 font-bold text-xs">
                   <Store size={14} /> {u.org_name}
                 </div>
-              ) : <span className="text-slate-300 font-bold text-xs italic">Sin Asignar</span>}
+              ) : <span className="text-slate-300 font-bold text-xs italic">{t('Sin Asignar')}</span>}
             </td>
             <td className="px-8 py-5">
               <span className={`text-[10px] font-black uppercase tracking-widest px-2.5 py-1 rounded-lg ${u.scope_role === 'MANAGER' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100 text-slate-600'}`}>
@@ -5914,8 +6072,8 @@ const UsersView = ({ users, structure, session, refreshData }) => {
             </td>
             <td className="px-8 py-5 text-right">
               <div className="flex items-center justify-end gap-1">
-                <button onClick={() => handleOpenEdit(u)} className="p-2 hover:bg-blue-50 hover:text-blue-600 rounded-xl text-slate-400 transition-all" title="Editar"><Edit size={16}/></button>
-                <button onClick={() => handleDelete(u.id, u.contact_name || u.username)} className="p-2 hover:bg-rose-50 hover:text-rose-600 rounded-xl text-slate-400 transition-all" title="Eliminar"><Trash2 size={16}/></button>
+                <button onClick={() => handleOpenEdit(u)} className="p-2 hover:bg-blue-50 hover:text-blue-600 rounded-xl text-slate-400 transition-all" title={t('Editar')}><Edit size={16}/></button>
+                <button onClick={() => handleDelete(u.id, u.contact_name || u.username)} className="p-2 hover:bg-rose-50 hover:text-rose-600 rounded-xl text-slate-400 transition-all" title={t('Eliminar')}><Trash2 size={16}/></button>
               </div>
             </td>
           </>
@@ -5924,7 +6082,7 @@ const UsersView = ({ users, structure, session, refreshData }) => {
           <div className="bg-white p-6 rounded-2xl border border-slate-100 space-y-4">
             <div className="flex justify-between items-start">
               <div>
-                <p className="font-bold text-slate-700 text-base">{u.contact_name || u.username || 'Sin Nombre'}</p>
+                <p className="font-bold text-slate-700 text-base">{u.contact_name || u.username || t('Sin Nombre')}</p>
                 <p className="font-mono text-blue-600 font-bold text-xs mt-0.5">{u.username || 'N/A'}</p>
               </div>
               <span className={`text-[9px] font-black uppercase tracking-widest px-2 py-1 rounded-lg ${u.scope_role === 'MANAGER' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100 text-slate-600'}`}>
@@ -5933,12 +6091,12 @@ const UsersView = ({ users, structure, session, refreshData }) => {
             </div>
             <div className="pt-4 border-t border-slate-50 flex justify-between items-center">
               <div className="flex flex-col gap-1">
-                <span className="text-xs text-slate-400 font-medium">{u.email || 'Sin correo'}</span>
+                <span className="text-xs text-slate-400 font-medium">{u.email || t('Sin correo')}</span>
                 {u.org_name ? (
                   <div className="inline-flex items-center gap-1.5 text-slate-500 font-bold text-xs">
                     <Store size={12} /> {u.org_name}
                   </div>
-                ) : <span className="text-slate-300 font-bold text-xs italic">Sin Asignar</span>}
+                ) : <span className="text-slate-300 font-bold text-xs italic">{t('Sin Asignar')}</span>}
               </div>
               <div className="flex items-center gap-1">
                 <button onClick={() => handleOpenEdit(u)} className="p-2.5 bg-slate-50 hover:bg-blue-50 hover:text-blue-600 rounded-xl text-slate-400 transition-all"><Edit size={16}/></button>
@@ -5956,10 +6114,10 @@ const UsersView = ({ users, structure, session, refreshData }) => {
               <div className="p-5 md:p-8 border-b border-slate-100 flex items-center justify-between shrink-0">
                 <div>
                   <h3 className="text-2xl font-black tracking-tight text-slate-900">
-                    {editingUser ? 'Editar Usuario' : 'Asignar Rol de Usuario'}
+                    {editingUser ? t('Editar Usuario') : t('Asignar Rol de Usuario')}
                   </h3>
                   <p className="text-slate-400 font-bold text-xs mt-1">
-                    {editingUser ? `Configurando acceso de ${editingUser.contact_name || editingUser.username}` : 'Crea y asigna permisos a un nuevo usuario'}
+                    {editingUser ? `Configurando acceso de ${editingUser.contact_name || editingUser.username}` : t('Crea y asigna permisos a un nuevo usuario')}
                   </p>
                 </div>
                 <button onClick={() => setModalOpen(false)} className="w-10 h-10 bg-slate-50 text-slate-400 rounded-2xl flex items-center justify-center hover:bg-slate-100 hover:text-slate-700 transition-colors"><X size={20} /></button>
@@ -5968,7 +6126,7 @@ const UsersView = ({ users, structure, session, refreshData }) => {
                 <div className="space-y-4">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
-                      <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-2">Nombre Completo</label>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-2">{t('Nombre Completo')}</label>
                       <input 
                         required 
                         value={userFormData.contact_name} 
@@ -5977,7 +6135,7 @@ const UsersView = ({ users, structure, session, refreshData }) => {
                       />
                     </div>
                     <div>
-                      <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-2">Email</label>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-2">{t('Email')}</label>
                       <input 
                         type="email" 
                         value={userFormData.email} 
@@ -5986,7 +6144,7 @@ const UsersView = ({ users, structure, session, refreshData }) => {
                       />
                     </div>
                     <div className="col-span-2">
-                      <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-2">Usuario</label>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-2">{t('Usuario')}</label>
                       <input 
                         required 
                         readOnly={!!editingUser?.id} 
@@ -5998,11 +6156,11 @@ const UsersView = ({ users, structure, session, refreshData }) => {
                     </div>
                     <div className="col-span-2">
                       <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-2">
-                        Contraseña {editingUser?.id ? '(Dejar en blanco para no cambiar)' : ''}
+                        {t('Contraseña')} {editingUser?.id ? t('(Dejar en blanco para no cambiar)') : ''}
                       </label>
                       <input 
                         type="password" 
-                        placeholder={editingUser?.id ? "••••••••" : "Ingresa contraseña..."} 
+                        placeholder={editingUser?.id ? "••••••••" : t('Ingresa contraseña...')} 
                         required={!editingUser?.id} 
                         value={userFormData.password} 
                         onChange={e => setUserFormData({ ...userFormData, password: e.target.value })}
@@ -6013,37 +6171,37 @@ const UsersView = ({ users, structure, session, refreshData }) => {
                   </div>
                   
                   <div className="pt-4 border-t border-slate-100 space-y-4">
-                    <h4 className="text-xs font-black uppercase tracking-widest text-slate-800">Asignación de Rol Organizacional</h4>
+                    <h4 className="text-xs font-black uppercase tracking-widest text-slate-800">{t('Asignación de Rol Organizacional')}</h4>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div>
-                        <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-2">Nodo Asignado (Tienda/Sucursal)</label>
+                        <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-2">{t('Nodo Asignado (Tienda/Sucursal)')}</label>
                         <select 
                           value={userFormData.org_id} 
                           onChange={e => setUserFormData({ ...userFormData, org_id: e.target.value })}
                           className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl py-3 px-5 mt-1 font-bold outline-none focus:border-blue-600 transition-all"
                         >
-                          <option value="">-- Sin Asignar --</option>
+                          <option value="">{t('-- Sin Asignar --')}</option>
                           {structure.map(s => (
                             <option key={s.id} value={s.id}>{s.name} ({s.type})</option>
                           ))}
                         </select>
                       </div>
                       <div>
-                        <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-2">Nivel de Acceso (Rol)</label>
+                        <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-2">{t('Nivel de Acceso (Rol)')}</label>
                         <select 
                           value={userFormData.scope_role} 
                           onChange={e => setUserFormData({ ...userFormData, scope_role: e.target.value })}
                           className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl py-3 px-5 mt-1 font-bold outline-none focus:border-blue-600 transition-all"
                         >
-                          <option value="STAFF">Vendedor / Staff</option>
-                          <option value="MANAGER">Gerente / Manager</option>
+                          <option value="STAFF">{t('Vendedor / Staff')}</option>
+                          <option value="MANAGER">{t('Gerente / Manager')}</option>
                         </select>
                       </div>
                     </div>
                   </div>
                 </div>
                 <button type="button" onClick={handleSave} className="w-full bg-blue-600 text-white font-black text-sm uppercase tracking-widest py-4 rounded-2xl shadow-lg shadow-blue-600/30 hover:bg-blue-700 transition-all shrink-0">
-                  Guardar Usuario
+                  {t('Guardar Usuario')}
                 </button>
               </div>
             </motion.div>
@@ -6106,7 +6264,7 @@ const OrgTreeNode = ({ node, items, level = 0, onEdit, onDelete, users = [] }) =
             </span>
             {Boolean(node.is_central_store) && (
               <span className="text-[8px] font-black uppercase tracking-[0.15em] px-2 py-0.5 rounded-md bg-amber-100 text-amber-700 border border-amber-300 shrink-0 flex items-center gap-1">
-                Central de Transferencias
+                {t('Central de Transferencias')}
               </span>
             )}
           </div>
@@ -6188,11 +6346,11 @@ const OrganizationView = ({ structure, session, refreshData, users = [] }) => {
   return (
     <div className="space-y-10 pb-20">
       <PageHeader 
-        title="Jerarquía Organizacional" 
+        title={t('Jerarquía Organizacional')} 
         subtitle="Visualización y gestión del árbol operativo"
         action={
           <button onClick={() => { setEditingNode(null); setNodeType('Manager'); setModalOpen(true); }} className="bg-blue-600 text-white px-6 py-3 rounded-2xl font-black text-xs uppercase tracking-widest shadow-xl shadow-blue-600/30 hover:scale-105 transition-all flex items-center gap-2">
-            <Plus size={16} /> Nueva Unidad
+            <Plus size={16} /> {t('Nueva Unidad')}
           </button>
         }
       />
@@ -6204,8 +6362,8 @@ const OrganizationView = ({ structure, session, refreshData, users = [] }) => {
               <Building2 size={32} />
             </div>
             <div>
-              <p className="text-slate-400 font-black uppercase tracking-[0.2em] text-xs">Sin Estructura Detectada</p>
-              <p className="text-slate-300 font-bold text-[10px] mt-1">Crea un nodo o ejecuta la sincronización</p>
+              <p className="text-slate-400 font-black uppercase tracking-[0.2em] text-xs">{t('Sin Estructura Detectada')}</p>
+              <p className="text-slate-300 font-bold text-[10px] mt-1">{t('Crea un nodo o ejecuta la sincronización')}</p>
             </div>
           </div>
         ) : (
@@ -6221,30 +6379,30 @@ const OrganizationView = ({ structure, session, refreshData, users = [] }) => {
             <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }} className="bg-white rounded-[40px] w-full max-w-lg shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
               <div className="p-5 md:p-8 border-b border-slate-100 flex items-center justify-between shrink-0">
                 <div>
-                  <h3 className="text-2xl font-black tracking-tight text-slate-900">{editingNode ? 'Editar Unidad' : 'Nueva Unidad'}</h3>
-                  <p className="text-slate-400 font-bold text-xs mt-1">Configuración de jerarquía y propiedades</p>
+                  <h3 className="text-2xl font-black tracking-tight text-slate-900">{editingNode ? t('Editar Unidad') : t('Nueva Unidad')}</h3>
+                  <p className="text-slate-400 font-bold text-xs mt-1">{t('Configuración de jerarquía y propiedades')}</p>
                 </div>
                 <button onClick={() => setModalOpen(false)} className="w-10 h-10 bg-slate-50 text-slate-400 rounded-2xl flex items-center justify-center hover:bg-slate-100 hover:text-slate-700 transition-colors"><X size={20} /></button>
               </div>
               <form onSubmit={handleSave} autoComplete="off" className="p-5 md:p-8 space-y-6 overflow-y-auto">
                 <div className="space-y-4">
                   <div>
-                    <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-2">Nombre del Nodo</label>
+                    <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-2">{t('Nombre del Nodo')}</label>
                     <input name="name" defaultValue={editingNode?.name || ''} className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl py-3 px-5 mt-1 font-bold outline-none focus:border-blue-600 transition-all" />
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
-                      <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-2">Tipo</label>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-2">{t('Tipo')}</label>
                       <select name="type" required value={nodeType} onChange={(e) => setNodeType(e.target.value)} className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl py-3 px-5 mt-1 font-bold outline-none focus:border-blue-600 transition-all">
-                        <option value="Administración">Administración</option>
-                        <option value="Manager">Manager (Tienda)</option>
-                        <option value="Agente">Agente</option>
+                        <option value="Administración">{t('Administración')}</option>
+                        <option value="Manager">{t('Manager (Tienda)')}</option>
+                        <option value="Agente">{t('Agente')}</option>
                       </select>
                     </div>
                     <div>
-                      <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-2">Nodo Padre</label>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-2">{t('Nodo Padre')}</label>
                       <select name="parent_id" defaultValue={editingNode?.parent_id || ''} className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl py-3 px-5 mt-1 font-bold outline-none focus:border-blue-600 transition-all">
-                        <option value="">-- Ninguno (Raíz) --</option>
+                        <option value="">{t('-- Ninguno (Raíz) --')}</option>
                         {structure.filter(s => s.id !== editingNode?.id).map(s => (
                           <option key={s.id} value={s.id}>{s.name} ({s.type})</option>
                         ))}
@@ -6252,9 +6410,9 @@ const OrganizationView = ({ structure, session, refreshData, users = [] }) => {
                     </div>
                   </div>
                   <div>
-                    <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-2">Usuario Asignado</label>
+                    <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-2">{t('Usuario Asignado')}</label>
                     <select name="user_id" defaultValue={editingNode?.user_id || ''} className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl py-3 px-5 mt-1 font-bold outline-none focus:border-blue-600 transition-all">
-                      <option value="">-- Sin usuario asignado --</option>
+                      <option value="">{t('-- Sin usuario asignado --')}</option>
                       {users.filter(u => {
                         const g = (u.global_role || '').toLowerCase();
                         const s = (u.scope_role || '').toLowerCase();
@@ -6269,7 +6427,7 @@ const OrganizationView = ({ structure, session, refreshData, users = [] }) => {
                     </select>
                     {editingNode?.administrator && !editingNode?.user_id && (
                       <p className="text-[11px] font-bold text-amber-600 mt-2 ml-2">
-                        Responsable heredado de Upya: "{editingNode.administrator}" (no es un usuario del LMS). Asigna un usuario para reemplazarlo.
+                        {t('Responsable heredado de Upya: "')}{editingNode.administrator}{t('" (no es un usuario del LMS). Asigna un usuario para reemplazarlo.')}
                       </p>
                     )}
                   </div>
@@ -6283,18 +6441,18 @@ const OrganizationView = ({ structure, session, refreshData, users = [] }) => {
                           className="w-5 h-5 accent-blue-600 rounded cursor-pointer" 
                         />
                         <span className="text-xs font-black uppercase tracking-wider text-amber-900">
-                          Establecer como Tienda Central de Transferencias
+                          {t('Establecer como Tienda Central de Transferencias')}
                         </span>
                       </label>
                       <p className="text-[10px] font-bold text-amber-700/80 leading-relaxed pl-8">
-                        Al marcar esta tienda, se autoriza de manera exclusiva como el origen de transferencias de inventario para este tenant.
+                        {t('Al marcar esta tienda, se autoriza de manera exclusiva como el origen de transferencias de inventario para este tenant.')}
                       </p>
                     </div>
                   )}
                   <input type="hidden" name="administrator" value={users.find(u => u.id === editingNode?.user_id)?.contact_name || editingNode?.administrator || ''} />
                 </div>
                 <button type="submit" className="w-full bg-blue-600 text-white font-black text-sm uppercase tracking-widest py-4 rounded-2xl shadow-lg shadow-blue-600/30 hover:bg-blue-700 transition-all shrink-0">
-                  Guardar Nodo
+                  {t('Guardar Nodo')}
                 </button>
               </form>
             </motion.div>
@@ -6305,7 +6463,7 @@ const OrganizationView = ({ structure, session, refreshData, users = [] }) => {
   );
 };
 
-const ActionsView = ({ onNavigate, incompleteActions = [], session }) => {
+const ActionsView = ({ onNavigate, incompleteActions = [], session, onRefresh }) => {
   const [filters, setFilters] = useState({
     search: '',
     status: 'all'
@@ -6342,21 +6500,21 @@ const ActionsView = ({ onNavigate, incompleteActions = [], session }) => {
       {/* New action Section */}
       <div>
         <div className="flex items-center gap-3 mb-6">
-          <h2 className="text-2xl font-black text-slate-800 tracking-tight">Opciones de Registro</h2>
+          <h2 className="text-2xl font-black text-slate-800 tracking-tight">{t('Opciones de Registro')}</h2>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-2xl">
           <button onClick={() => onNavigate('Nuevo Cliente')} className="bg-white hover:bg-slate-50 hover:border-blue-200 hover:shadow-md transition-all p-6 rounded-[24px] flex items-center gap-3 md:gap-5 text-slate-800 text-left border border-slate-100 shadow-sm group">
             <div className="w-14 h-14 rounded-xl bg-blue-50 flex items-center justify-center text-blue-600 group-hover:bg-blue-600 group-hover:text-white transition-colors">
               <Users size={24} />
             </div>
-            <span className="font-bold text-lg">Nuevo Registro de Venta</span>
+            <span className="font-bold text-lg">{t('Nuevo Registro de Venta')}</span>
           </button>
         </div>
       </div>
 
       {/* Incomplete actions Section */}
       <div className="space-y-6">
-        <PageHeader title="Registros de Ventas" subtitle={`${filteredActions.length} registros en historial`} />
+        <PageHeader title={t('Registros de Ventas')} subtitle={`${filteredActions.length} registros en historial`} />
 
         {/* Quick Filter Tabs */}
         <div className="flex flex-wrap items-center gap-3">
@@ -6366,7 +6524,7 @@ const ActionsView = ({ onNavigate, incompleteActions = [], session }) => {
               quickFilter === 'all' ? 'bg-slate-900 text-white shadow-lg shadow-slate-900/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
             }`}
           >
-            <span>Todas las Ventas</span>
+            <span>{t('Todas las Ventas')}</span>
             <span className={`px-2 py-0.5 rounded-full text-[10px] ${quickFilter === 'all' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'}`}>{counts.total}</span>
           </button>
 
@@ -6376,7 +6534,7 @@ const ActionsView = ({ onNavigate, incompleteActions = [], session }) => {
               quickFilter === 'pending' ? 'bg-amber-600 text-white shadow-lg shadow-amber-600/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
             }`}
           >
-            <span>En Proceso / Incompletas</span>
+            <span>{t('En Proceso / Incompletas')}</span>
             <span className={`px-2 py-0.5 rounded-full text-[10px] ${quickFilter === 'pending' ? 'bg-white/20 text-white' : 'bg-amber-50 text-amber-700'}`}>{counts.pending}</span>
           </button>
 
@@ -6386,7 +6544,7 @@ const ActionsView = ({ onNavigate, incompleteActions = [], session }) => {
               quickFilter === 'completed' ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/20' : 'bg-white text-slate-600 border border-slate-100 hover:bg-slate-50'
             }`}
           >
-            <span>Completadas</span>
+            <span>{t('Completadas')}</span>
             <span className={`px-2 py-0.5 rounded-full text-[10px] ${quickFilter === 'completed' ? 'bg-white/20 text-white' : 'bg-emerald-50 text-emerald-700'}`}>{counts.completed}</span>
           </button>
         </div>
@@ -6394,12 +6552,12 @@ const ActionsView = ({ onNavigate, incompleteActions = [], session }) => {
         {/* Advanced Filter Bar Grid */}
         <div className="bg-white p-5 rounded-[28px] border border-slate-100 shadow-sm grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
           <div className="flex flex-col gap-1.5 md:col-span-2">
-            <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Búsqueda por Cliente / Dispositivo</label>
+            <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">{t('Búsqueda por Cliente / Dispositivo')}</label>
             <div className="relative">
               <input 
                 type="text" 
                 className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-10 pr-4 py-2.5 text-xs font-bold outline-none focus:border-blue-600 focus:bg-white transition-all" 
-                placeholder="Buscar cliente o equipo..." 
+                placeholder={t('Buscar cliente o equipo...')} 
                 value={filters.search} 
                 onChange={e => setFilters({...filters, search: e.target.value})} 
               />
@@ -6412,7 +6570,7 @@ const ActionsView = ({ onNavigate, incompleteActions = [], session }) => {
               onClick={() => { setQuickFilter('all'); setFilters({ search: '', status: 'all' }); }}
               className="w-full bg-slate-100 hover:bg-slate-200 text-slate-700 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2"
             >
-              <RefreshCw size={14} /> Limpiar Filtros
+              <RefreshCw size={14} /> {t('Limpiar Filtros')}
             </button>
           </div>
         </div>
@@ -6421,11 +6579,11 @@ const ActionsView = ({ onNavigate, incompleteActions = [], session }) => {
           <table className="w-full text-left border-collapse">
             <thead className="bg-slate-50/50">
               <tr>
-                <th className="px-8 py-5 text-[12px] font-black text-slate-400 uppercase tracking-widest">Fecha</th>
-                <th className="px-8 py-5 text-[12px] font-black text-slate-400 uppercase tracking-widest">Nombre de Cliente</th>
-                <th className="px-8 py-5 text-[12px] font-black text-slate-400 uppercase tracking-widest">Dispositivo</th>
-                <th className="px-8 py-5 text-[12px] font-black text-slate-400 uppercase tracking-widest">Creado por</th>
-                <th className="px-8 py-5 text-[12px] font-black text-slate-400 uppercase tracking-widest">Estatus</th>
+                <th className="px-8 py-5 text-[12px] font-black text-slate-400 uppercase tracking-widest">{t('Fecha')}</th>
+                <th className="px-8 py-5 text-[12px] font-black text-slate-400 uppercase tracking-widest">{t('Nombre de Cliente')}</th>
+                <th className="px-8 py-5 text-[12px] font-black text-slate-400 uppercase tracking-widest">{t('Dispositivo')}</th>
+                <th className="px-8 py-5 text-[12px] font-black text-slate-400 uppercase tracking-widest">{t('Creado por')}</th>
+                <th className="px-8 py-5 text-[12px] font-black text-slate-400 uppercase tracking-widest">{t('Estatus')}</th>
                 <th className="px-8 py-5 text-right"></th>
               </tr>
             </thead>
@@ -6444,10 +6602,16 @@ const ActionsView = ({ onNavigate, incompleteActions = [], session }) => {
                   <td className="px-8 py-5">
                     <div className="flex items-center justify-end gap-3">
                       <button onClick={() => onNavigate('Nuevo Cliente', item)} className="flex items-center gap-2 bg-slate-100 hover:bg-blue-600 hover:text-white hover:shadow-md text-blue-600 font-bold px-5 py-2.5 rounded-xl transition-all text-sm">
-                        {item.contract_id ? <><Eye size={16} /> Ver Detalles</> : <><ClipboardCheck size={16} /> Completar ahora</>}
+                        {item.contract_id ? <><Eye size={16} /> {t('Ver Detalles')}</> : <><ClipboardCheck size={16} /> {t('Completar ahora')}</>}
                       </button>
                       {!item.contract_id && (
-                        <button className="p-2.5 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-xl transition-colors">
+                        <button title={t('Eliminar registro')} onClick={async () => {
+                          if (!window.confirm(`¿Eliminar el registro de venta de "${item.clientName || 'sin nombre'}"? Esta acción no se puede deshacer.`)) return;
+                          try {
+                            await axios.delete(`${API}/backoffice/drafts/${item.db_id || item.id}?tenantId=${session?.tenant_id || session?.tenantId}`);
+                            if (onRefresh) await onRefresh();
+                          } catch (err) { alert('No se pudo eliminar: ' + (err.response?.data?.error || err.message)); }
+                        }} className="p-2.5 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-xl transition-colors">
                           <Trash2 size={18} />
                         </button>
                       )}
@@ -6457,7 +6621,7 @@ const ActionsView = ({ onNavigate, incompleteActions = [], session }) => {
               ))}
               {filteredActions.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="px-8 py-10 text-center text-slate-400 font-bold">No se encontraron registros para la búsqueda.</td>
+                  <td colSpan={5} className="px-8 py-10 text-center text-slate-400 font-bold">{t('No se encontraron registros para la búsqueda.')}</td>
                 </tr>
               )}
             </tbody>
@@ -6529,7 +6693,7 @@ const MobileSignaturePad = ({ onSave, uploading }) => {
           onClick={() => padRef.current?.clear()}
           className="absolute top-2 right-2 text-[10px] font-black bg-slate-100 hover:bg-slate-200 text-slate-500 px-3 py-1.5 rounded-lg"
         >
-          Limpiar
+          {t('Limpiar')}
         </button>
       </div>
       <button 
@@ -6545,7 +6709,7 @@ const MobileSignaturePad = ({ onSave, uploading }) => {
         className="w-full bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 active:scale-95 text-white font-black text-xs uppercase tracking-widest py-4 rounded-b-2xl text-center cursor-pointer transition-all flex items-center justify-center gap-2"
       >
         {uploading ? <RefreshCw className="animate-spin" size={16} /> : <Check size={16} />}
-        <span>Enviar Firma</span>
+        <span>{t('Enviar Firma')}</span>
       </button>
     </div>
   );
@@ -6607,7 +6771,7 @@ const MobileDocScannerView = ({ sessionId, mode }) => {
     return (
       <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-6 text-white text-center">
         <RefreshCw className="animate-spin mb-4 text-blue-500" size={40} />
-        <p className="font-black text-lg">Iniciando Escáner Móvil Bantos...</p>
+        <p className="font-black text-lg">{t('Iniciando Escáner Móvil Bantos...')}</p>
       </div>
     );
   }
@@ -6617,7 +6781,7 @@ const MobileDocScannerView = ({ sessionId, mode }) => {
       <div className="min-h-screen bg-slate-950 flex items-center justify-center p-6 text-white text-center">
         <div className="bg-slate-900 p-8 rounded-3xl max-w-sm border border-slate-800 space-y-4">
           <AlertCircle className="text-rose-500 mx-auto" size={48} />
-          <h2 className="text-xl font-black">Sesión No Válida</h2>
+          <h2 className="text-xl font-black">{t('Sesión No Válida')}</h2>
           <p className="text-sm text-slate-400 font-bold">{error}</p>
         </div>
       </div>
@@ -6631,9 +6795,9 @@ const MobileDocScannerView = ({ sessionId, mode }) => {
           <div className="w-12 h-12 bg-blue-600 rounded-2xl flex items-center justify-center mx-auto text-white shadow-lg shadow-blue-600/30">
             <Smartphone size={24} />
           </div>
-          <h1 className="text-xl font-black tracking-tight text-white">Escáner Móvil de Documentos</h1>
+          <h1 className="text-xl font-black tracking-tight text-white">{t('Escáner Móvil de Documentos')}</h1>
           <p className="text-xs font-bold text-slate-400 uppercase tracking-widest">
-            Cliente: <span className="text-blue-400 font-black">{sessionData?.clientName || 'Sin Nombre'}</span>
+            {t('Cliente:')} <span className="text-blue-400 font-black">{sessionData?.clientName || t('Sin Nombre')}</span>
           </p>
         </div>
 
@@ -6649,23 +6813,23 @@ const MobileDocScannerView = ({ sessionId, mode }) => {
             <div className="bg-slate-900 p-6 rounded-3xl border border-slate-800 space-y-4">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-black uppercase tracking-widest text-slate-300 flex items-center gap-2">
-                  <Box size={16} className="text-blue-400" /> Identificación (Frente)
+                  <Box size={16} className="text-blue-400" /> {t('Identificación (Frente)')}
                 </h3>
                 {sessionData?.idFront && (
                   <span className="bg-emerald-500/20 text-emerald-400 text-[10px] font-black uppercase px-2.5 py-1 rounded-full border border-emerald-500/30">
-                    ✓ Recibido
+                    {t('✓ Recibido')}
                   </span>
                 )}
               </div>
 
               {sessionData?.idFront ? (
                 <div className="relative rounded-2xl overflow-hidden border border-slate-700 bg-black">
-                  <img src={sessionData.idFront} alt="Identificación" className="w-full h-44 object-cover" />
+                  <img src={sessionData.idFront} alt={t('Identificación')} className="w-full h-44 object-cover" />
                 </div>
               ) : (
                 <div className="w-full h-36 border-2 border-dashed border-slate-700 rounded-2xl bg-slate-950/50 flex flex-col items-center justify-center text-slate-500 gap-2">
                   <Camera size={32} className="text-slate-400" />
-                  <span className="text-xs font-bold text-slate-400">Toma una foto clara del frente de la ID</span>
+                  <span className="text-xs font-bold text-slate-400">{t('Toma una foto clara del frente de la ID')}</span>
                 </div>
               )}
 
@@ -6679,7 +6843,7 @@ const MobileDocScannerView = ({ sessionId, mode }) => {
                 />
                 <div className="w-full bg-blue-600 hover:bg-blue-500 active:scale-95 text-white font-black text-xs uppercase tracking-widest py-4 rounded-2xl text-center cursor-pointer transition-all shadow-lg shadow-blue-600/20 flex items-center justify-center gap-2">
                   {uploadingField === 'idFront' ? <RefreshCw className="animate-spin" size={16} /> : <Camera size={16} />}
-                  <span>{sessionData?.idFront ? 'Volver a Tomar Foto' : 'Tomar Foto / Seleccionar'}</span>
+                  <span>{sessionData?.idFront ? t('Volver a Tomar Foto') : t('Tomar Foto / Seleccionar')}</span>
                 </div>
               </label>
             </div>
@@ -6688,23 +6852,23 @@ const MobileDocScannerView = ({ sessionId, mode }) => {
             <div className="bg-slate-900 p-6 rounded-3xl border border-slate-800 space-y-4">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-black uppercase tracking-widest text-slate-300 flex items-center gap-2">
-                  <Camera size={16} className="text-amber-400" /> Selfie del Cliente
+                  <Camera size={16} className="text-amber-400" /> {t('Selfie del Cliente')}
                 </h3>
                 {sessionData?.selfie && (
                   <span className="bg-emerald-500/20 text-emerald-400 text-[10px] font-black uppercase px-2.5 py-1 rounded-full border border-emerald-500/30">
-                    ✓ Recibido
+                    {t('✓ Recibido')}
                   </span>
                 )}
               </div>
 
               {sessionData?.selfie ? (
                 <div className="relative rounded-2xl overflow-hidden border border-slate-700 bg-black">
-                  <img src={sessionData.selfie} alt="Selfie" className="w-full h-44 object-cover" />
+                  <img src={sessionData.selfie} alt={t('Selfie')} className="w-full h-44 object-cover" />
                 </div>
               ) : (
                 <div className="w-full h-36 border-2 border-dashed border-slate-700 rounded-2xl bg-slate-950/50 flex flex-col items-center justify-center text-slate-500 gap-2">
                   <Camera size={32} className="text-slate-400" />
-                  <span className="text-xs font-bold text-slate-400">Toma una foto selfie</span>
+                  <span className="text-xs font-bold text-slate-400">{t('Toma una foto selfie')}</span>
                 </div>
               )}
 
@@ -6718,7 +6882,7 @@ const MobileDocScannerView = ({ sessionId, mode }) => {
                 />
                 <div className="w-full bg-amber-600 hover:bg-amber-500 active:scale-95 text-white font-black text-xs uppercase tracking-widest py-4 rounded-2xl text-center cursor-pointer transition-all shadow-lg shadow-amber-600/20 flex items-center justify-center gap-2">
                   {uploadingField === 'selfie' ? <RefreshCw className="animate-spin" size={16} /> : <Camera size={16} />}
-                  <span>{sessionData?.selfie ? 'Volver a Tomar Foto' : 'Tomar Foto / Seleccionar'}</span>
+                  <span>{sessionData?.selfie ? t('Volver a Tomar Foto') : t('Tomar Foto / Seleccionar')}</span>
                 </div>
               </label>
             </div>
@@ -6729,18 +6893,18 @@ const MobileDocScannerView = ({ sessionId, mode }) => {
           <div className="bg-slate-900 p-6 rounded-3xl border border-slate-800 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-black uppercase tracking-widest text-slate-300 flex items-center gap-2">
-                <Edit size={16} className="text-indigo-400" /> Firma del Cliente
+                <Edit size={16} className="text-indigo-400" /> {t('Firma del Cliente')}
               </h3>
               {sessionData?.signature && (
                 <span className="bg-emerald-500/20 text-emerald-400 text-[10px] font-black uppercase px-2.5 py-1 rounded-full border border-emerald-500/30">
-                  ✓ Recibido
+                  {t('✓ Recibido')}
                 </span>
               )}
             </div>
 
             {sessionData?.signature ? (
               <div className="relative rounded-2xl overflow-hidden border border-slate-700 bg-white p-4">
-                <img src={sessionData.signature} alt="Firma" className="w-full h-32 object-contain" />
+                <img src={sessionData.signature} alt={t('Firma')} className="w-full h-32 object-contain" />
               </div>
             ) : (
               <div className="relative w-full border-2 border-dashed border-slate-700 rounded-2xl bg-white overflow-hidden">
@@ -6773,7 +6937,7 @@ const MobileDocScannerView = ({ sessionId, mode }) => {
 
       <div className="mt-8 text-center border-t border-slate-800 pt-4">
         <p className="text-[11px] font-bold text-slate-500 uppercase tracking-widest flex items-center justify-center gap-1.5">
-          <ShieldCheck size={14} className="text-emerald-500" /> Sincronizado en Tiempo Real con Bantos Data Center
+          <ShieldCheck size={14} className="text-emerald-500" /> {t('Sincronizado en Tiempo Real con Bantos LMS')}
         </p>
       </div>
     </div>
@@ -6991,15 +7155,15 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
             <ChevronDown size={20} className="rotate-90" />
           </button>
           <div>
-            <h2 className="text-3xl font-black text-slate-800 tracking-tight">Registro de Ventas</h2>
+            <h2 className="text-3xl font-black text-slate-800 tracking-tight">{t('Registro de Ventas')}</h2>
             <p className="text-base font-medium text-slate-500 mt-1">
-              {prefillData ? `Cliente: ${prefillData.clientName || 'Sin Nombre'}` : 'Iniciando nueva recolección'}
+              {prefillData ? `Cliente: ${prefillData.clientName || 'Sin Nombre'}` : t('Iniciando nueva recolección')}
             </p>
           </div>
         </div>
         {prefillData && (
           <div className="px-4 py-2 bg-amber-50 border border-amber-200 text-amber-700 rounded-xl font-bold text-base flex items-center gap-2">
-            <Clock size={16} /> En progreso (Borrador)
+            <Clock size={16} /> {t('En progreso (Borrador)')}
           </div>
         )}
       </div>
@@ -7007,7 +7171,7 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
       <div className={`flex flex-col md:flex-row gap-3 md:gap-5 md:p-8 ${isCompleted ? 'pointer-events-none opacity-80' : ''}`}>
         {/* Sidebar: Progress Stepper */}
         <div className="w-full md:w-64 flex-shrink-0 bg-white rounded-[32px] border border-slate-100 shadow-sm p-6 self-start sticky top-5 md:p-8">
-          <h3 className="text-sm font-black text-slate-400 uppercase tracking-widest mb-6">Progreso del Formulario</h3>
+          <h3 className="text-sm font-black text-slate-400 uppercase tracking-widest mb-6">{t('Progreso del Formulario')}</h3>
           <div className="flex flex-col">
             {steps.map((step, idx) => (
               <div key={step} className="flex gap-4">
@@ -7018,7 +7182,7 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                   {idx < steps.length - 1 && <div className={`w-0.5 h-8 my-1 ${currentStep > idx + 1 ? 'bg-emerald-500' : 'bg-slate-100'}`}></div>}
                 </div>
                 <div className="mt-1 pb-4">
-                  <p className={`text-base leading-none mt-1 font-bold ${currentStep === idx + 1 ? 'text-blue-600' : currentStep > idx + 1 ? 'text-slate-800' : 'text-slate-400'}`}>{step}</p>
+                  <p className={`text-base leading-none mt-1 font-bold ${currentStep === idx + 1 ? 'text-blue-600' : currentStep > idx + 1 ? 'text-slate-800' : 'text-slate-400'}`}>{t(step)}</p>
                 </div>
               </div>
             ))}
@@ -7028,15 +7192,15 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
         {/* Main Content: Form Inputs */}
         <div className="flex-1 min-w-0 bg-white rounded-[40px] border border-slate-100 shadow-sm p-6 md:p-10 flex flex-col min-h-[600px]">
           <div className="flex-1 space-y-8">
-            <h3 className="text-xl font-black text-slate-800 border-b border-slate-100 pb-4">{steps[currentStep - 1]}</h3>
+            <h3 className="text-xl font-black text-slate-800 border-b border-slate-100 pb-4">{t(steps[currentStep - 1])}</h3>
             
             {actionType === 'Detalles del plan' ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-5 md:p-8">
                 {currentStep === 1 && (
                   <div className="col-span-2">
-                    <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">Términos y Condiciones (Deal)</label>
+                    <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">{t('Términos y Condiciones (Deal)')}</label>
                     <select className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all font-bold text-slate-800" value={selectedDeal} onChange={(e) => setSelectedDeal(e.target.value)}>
-                      {deals && deals.length > 0 ? deals.map(d => <option key={d.id || d.name} value={d.name}>{d.name} ({d.type})</option>) : <option>Sin planes disponibles</option>}
+                      {deals && deals.length > 0 ? deals.map(d => <option key={d.id || d.name} value={d.name}>{d.name} ({d.type})</option>) : <option>{t('Sin planes disponibles')}</option>}
                     </select>
                   </div>
                 )}
@@ -7049,16 +7213,16 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                       return (
                         <>
                           <div>
-                            <p className="text-[12px] font-black text-indigo-400 uppercase tracking-widest mb-1">Costo Total</p>
+                            <p className="text-[12px] font-black text-indigo-400 uppercase tracking-widest mb-1">{t('Costo Total')}</p>
                             <p className="text-2xl font-black text-indigo-900">${deal.total_cost || '0'}</p>
                           </div>
                           <div>
-                            <p className="text-[12px] font-black text-indigo-400 uppercase tracking-widest mb-1">Duración (Meses)</p>
+                            <p className="text-[12px] font-black text-indigo-400 uppercase tracking-widest mb-1">{t('Duración (Meses)')}</p>
                             <p className="text-2xl font-black text-indigo-900">{deal.duration_months || 'N/A'}</p>
                           </div>
                           <div>
-                            <p className="text-[12px] font-black text-indigo-400 uppercase tracking-widest mb-1">Requiere Depósito</p>
-                            <p className="text-2xl font-black text-indigo-900">{deal.deposit_required ? 'Sí' : 'No'}</p>
+                            <p className="text-[12px] font-black text-indigo-400 uppercase tracking-widest mb-1">{t('Requiere Depósito')}</p>
+                            <p className="text-2xl font-black text-indigo-900">{deal.deposit_required ? t('Sí') : t('No')}</p>
                           </div>
                         </>
                       );
@@ -7072,11 +7236,11 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                 {currentStep === 1 && ( /* Dispositivos */
                   <>
                     <div className="col-span-2">
-                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">Buscar Dispositivo (Marca / Modelo)</label>
-                      <input type="text" className="w-full px-5 py-4 mb-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800" placeholder="Filtrar por nombre o marca..." value={productSearch} onChange={e => setProductSearch(e.target.value)} />
+                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">{t('Buscar Dispositivo (Marca / Modelo)')}</label>
+                      <input type="text" className="w-full px-5 py-4 mb-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800" placeholder={t('Filtrar por nombre o marca...')} value={productSearch} onChange={e => setProductSearch(e.target.value)} />
                       
                       <select className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800" value={selectedProductId} onChange={e => setSelectedProductId(e.target.value)}>
-                        <option value="">-- Selecciona un dispositivo --</option>
+                        <option value="">{t('-- Selecciona un dispositivo --')}</option>
                         {products && products.filter(p => p.name.toLowerCase().includes(productSearch.toLowerCase()) || p.manufacturer?.toLowerCase().includes(productSearch.toLowerCase())).map(p => (
                           <option key={p.upya_id} value={p.upya_id}>{`${p.manufacturer || ''} ${p.model || p.name || ''} ${p.variant || ''}`.replace(/\s+/g, ' ').trim().toUpperCase()}</option>
                         ))}
@@ -7086,7 +7250,7 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                     {selectedProduct && (
                       <div className="col-span-2 bg-emerald-50 p-6 rounded-2xl border border-emerald-100 flex items-center justify-between">
                         <div>
-                          <p className="text-[12px] font-black text-emerald-500 uppercase tracking-widest mb-1">Costo Total del Dispositivo</p>
+                          <p className="text-[12px] font-black text-emerald-500 uppercase tracking-widest mb-1">{t('Costo Total del Dispositivo')}</p>
                           <p className="text-3xl font-black text-emerald-900">${parseFloat(selectedProduct.base_value || 0).toFixed(2)}</p>
                         </div>
                         <Tag size={40} className="text-emerald-200" />
@@ -7099,32 +7263,33 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                         const invVariant = (i.variant || '').trim().toLowerCase();
                         const prodVariant = (selectedProduct.variant || '').trim().toLowerCase();
                         const matchVariant = invVariant === prodVariant;
-                        const isAvailableForSale = !i.assigned_to_user_id || (session && session.user && i.assigned_to_user_id === session.user.id);
+                        const isAdminUser = ['admin', 'superadmin'].includes(String(session?.role || '').toLowerCase());
+                        const isAvailableForSale = !i.assigned_to_user_id || isAdminUser || String(i.assigned_to_user_id) === String(session?.id ?? session?.user?.id);
                         return matchModel && matchVariant && isAvailableForSale;
                       }) : [];
                       return (
                         <div className="col-span-2 md:col-span-1">
                           <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3 flex justify-between items-center">
-                            Número de Serie en Stock
-                            {availableInventory.length === 0 && <span className="text-red-500 text-xs">Sin stock disponible</span>}
+                            {t('Número de Serie en Stock')}
+                            {availableInventory.length === 0 && <span className="text-red-500 text-xs">{t('Sin stock disponible')}</span>}
                           </label>
                           <select className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800" value={formData.serialNumber} onChange={e => setFormData({...formData, serialNumber: e.target.value})}>
-                            <option value="">-- Selecciona un serial ({availableInventory.length} disponibles) --</option>
+                            <option value="">{t('-- Selecciona un serial (')}{availableInventory.length} {t('disponibles) --')}</option>
                             {availableInventory.map(i => <option key={i.serial_number} value={i.serial_number}>{i.serial_number}</option>)}
                           </select>
                         </div>
                       );
                     })() : (
                       <div className="col-span-2 md:col-span-1">
-                        <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">Número de Serie o Token PayG</label>
-                        <input type="text" className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800" placeholder="Ej. A1B2C3D4E5" value={formData.serialNumber} onChange={e => setFormData({...formData, serialNumber: e.target.value})} />
+                        <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">{t('Número de Serie o Token PayG')}</label>
+                        <input type="text" className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800" placeholder={t('Ej. A1B2C3D4E5')} value={formData.serialNumber} onChange={e => setFormData({...formData, serialNumber: e.target.value})} />
                       </div>
                     )}
                     
                     <div className="col-span-2">
                       <div className="px-6 py-4 bg-blue-50 border border-blue-100 rounded-2xl flex items-center gap-4 text-blue-800">
                         <Smartphone size={24} />
-                        <span className="font-bold text-base">Escanea el código de barras en el empaque para autocompletar la serie.</span>
+                        <span className="font-bold text-base">{t('Escanea el código de barras en el empaque para autocompletar la serie.')}</span>
                       </div>
                     </div>
                   </>
@@ -7138,20 +7303,20 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                             <Users size={24} />
                           </div>
                           <div>
-                            <h4 className="font-black text-slate-800 text-lg">Selección de Cliente</h4>
-                            <p className="text-sm font-medium text-slate-500">Asocia un cliente existente o registra uno nuevo.</p>
+                            <h4 className="font-black text-slate-800 text-lg">{t('Selección de Cliente')}</h4>
+                            <p className="text-sm font-medium text-slate-500">{t('Asocia un cliente existente o registra uno nuevo.')}</p>
                           </div>
                         </div>
                         <button 
                           onClick={(e) => { e.preventDefault(); onOpenClientModal(); }}
                           className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-2xl font-bold transition-all shadow-md flex items-center gap-2 whitespace-nowrap"
                         >
-                          <Plus size={18} /> Crear Nuevo Cliente
+                          <Plus size={18} /> {t('Crear Nuevo Cliente')}
                         </button>
                       </div>
 
                       <div className="bg-slate-50 p-6 rounded-3xl border border-slate-100">
-                        <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">Cliente Existente</label>
+                        <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">{t('Cliente Existente')}</label>
                         <select 
                           className="w-full px-5 py-4 bg-white border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800" 
                           value={formData.clientId || ''} 
@@ -7176,49 +7341,49 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                             }
                           }}
                         >
-                          <option value="">-- Seleccionar cliente --</option>
+                          <option value="">{t('-- Seleccionar cliente --')}</option>
                           {clients && clients.map(c => (
                             <option key={c.id || c.upya_id} value={c.id || c.upya_id}>
-                              {c.first_name ? `${c.first_name} ${c.last_name || ''}` : c.name} - {c.client_number || c.upya_id || 'Sin ID'}
+                              {c.first_name ? `${c.first_name} ${c.last_name || ''}` : c.name} - {c.client_number || c.upya_id || t('Sin ID')}
                             </option>
                           ))}
                         </select>
                       </div>
                     </div>
                     <div className="col-span-2 md:col-span-1">
-                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">Nombre(s) del Titular</label>
-                      <input type="text" className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800" value={firstName} onChange={e => setFirstName(e.target.value)} placeholder="Ej. Juan" />
+                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">{t('Nombre(s) del Titular')}</label>
+                      <input type="text" className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800" value={firstName} onChange={e => setFirstName(e.target.value)} placeholder={t('Ej. Juan')} />
                     </div>
                     <div className="col-span-2 md:col-span-1">
-                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">Apellidos del Titular</label>
-                      <input type="text" className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800" value={lastName} onChange={e => setLastName(e.target.value)} placeholder="Ej. Lora" />
+                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">{t('Apellidos del Titular')}</label>
+                      <input type="text" className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800" value={lastName} onChange={e => setLastName(e.target.value)} placeholder={t('Ej. Lora')} />
                     </div>
                     <div className="col-span-2 md:col-span-1">
-                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">Correo Electrónico</label>
-                      <input type="email" className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800" placeholder="correo@ejemplo.com" value={formData.email} onChange={e => setFormData({...formData, email: e.target.value})} />
+                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">{t('Correo Electrónico')}</label>
+                      <input type="email" className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800" placeholder={t('correo@ejemplo.com')} value={formData.email} onChange={e => setFormData({...formData, email: e.target.value})} />
                     </div>
                     <div className="col-span-2 md:col-span-1">
-                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">Teléfono Principal (Móvil)</label>
+                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">{t('Teléfono Principal (Móvil)')}</label>
                       <input type="tel" className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800" placeholder="+52 ..." value={formData.phoneMain} onChange={e => setFormData({...formData, phoneMain: e.target.value})} />
                     </div>
                     <div className="col-span-2">
-                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">Usuario (Autogenerado)</label>
-                      <input type="text" disabled className="w-full px-5 py-4 bg-slate-100 border border-slate-200 rounded-2xl font-bold text-slate-500 cursor-not-allowed" placeholder="Ej. Jlora1234" value={formData.username} />
+                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">{t('Usuario (Autogenerado)')}</label>
+                      <input type="text" disabled className="w-full px-5 py-4 bg-slate-100 border border-slate-200 rounded-2xl font-bold text-slate-500 cursor-not-allowed" placeholder={t('Ej. Jlora1234')} value={formData.username} />
                     </div>
                     <div className="col-span-2">
-                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">Dirección de Residencia</label>
-                      <textarea className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800 min-h-[100px]" placeholder="Calle, Número, Colonia, Ciudad, Estado, C.P." value={formData.address} onChange={e => setFormData({...formData, address: e.target.value})}></textarea>
+                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">{t('Dirección de Residencia')}</label>
+                      <textarea className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800 min-h-[100px]" placeholder={t('Calle, Número, Colonia, Ciudad, Estado, C.P.')} value={formData.address} onChange={e => setFormData({...formData, address: e.target.value})}></textarea>
                     </div>
                   </>
                 )}
                 {currentStep === 3 && ( /* Contactos */
                   <>
                     <div className="col-span-2 md:col-span-1">
-                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">Nombre Referencia/Aval</label>
-                      <input type="text" className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800" placeholder="Nombre completo" value={formData.referenceName} onChange={e => setFormData({...formData, referenceName: e.target.value})} />
+                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">{t('Nombre Referencia/Aval')}</label>
+                      <input type="text" className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800" placeholder={t('Nombre completo')} value={formData.referenceName} onChange={e => setFormData({...formData, referenceName: e.target.value})} />
                     </div>
                     <div className="col-span-2 md:col-span-1">
-                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">Teléfono Referencia</label>
+                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">{t('Teléfono Referencia')}</label>
                       <input type="tel" className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800" placeholder="+52 ..." value={formData.phoneEmergency} onChange={e => setFormData({...formData, phoneEmergency: e.target.value})} />
                     </div>
                   </>
@@ -7230,26 +7395,26 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                     <input type="file" ref={fileSelfieRef} accept="image/*" capture="user" className="hidden" onChange={e => handleFileChange('selfie', e)} />
 
                     <div className="col-span-2 md:col-span-1">
-                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">Tipo de Identificación</label>
+                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">{t('Tipo de Identificación')}</label>
                       <select className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800" value={formData.idType} onChange={e => setFormData({...formData, idType: e.target.value})}>
-                        <option>INE / IFE</option><option>Pasaporte</option><option>Cédula Profesional</option>
+                        <option>{t('INE / IFE')}</option><option>{t('Pasaporte')}</option><option>{t('Cédula Profesional')}</option>
                       </select>
                     </div>
                     <div className="col-span-2 md:col-span-1">
-                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">Número de Documento</label>
-                      <input type="text" className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800" placeholder="Ej. 0000111122223" value={formData.idNumber} onChange={e => setFormData({...formData, idNumber: e.target.value})} />
+                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">{t('Número de Documento')}</label>
+                      <input type="text" className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800" placeholder={t('Ej. 0000111122223')} value={formData.idNumber} onChange={e => setFormData({...formData, idNumber: e.target.value})} />
                     </div>
 
                     <div className="col-span-2 md:col-span-1">
                       <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3 flex items-center justify-between">
-                        <span>Captura Identificación (Frente)</span>
-                        {formData.idFront && <span className="text-emerald-600 font-black text-xs">✓ Capturado</span>}
+                        <span>{t('Captura Identificación (Frente)')}</span>
+                        {formData.idFront && <span className="text-emerald-600 font-black text-xs">{t('✓ Capturado')}</span>}
                       </label>
                       {formData.idFront ? (
                         <div className="relative w-full h-36 rounded-2xl overflow-hidden border-2 border-emerald-500 bg-black group">
-                          <img src={formData.idFront} alt="Identificación frente" className="w-full h-full object-cover" />
+                          <img src={formData.idFront} alt={t('Identificación frente')} className="w-full h-full object-cover" />
                           <div className="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-2 transition-all">
-                            <button type="button" onClick={() => fileFrontRef.current?.click()} className="px-3 py-1.5 bg-blue-600 text-white rounded-xl font-bold text-xs">Cambiar</button>
+                            <button type="button" onClick={() => fileFrontRef.current?.click()} className="px-3 py-1.5 bg-blue-600 text-white rounded-xl font-bold text-xs">{t('Cambiar')}</button>
                             <button type="button" onClick={() => setFormData({ ...formData, idFront: '' })} className="p-2 bg-rose-600 text-white rounded-xl font-bold text-xs"><Trash2 size={16} /></button>
                           </div>
                         </div>
@@ -7260,7 +7425,7 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                         >
                           <div className="text-center">
                             <Camera size={24} className="mx-auto mb-2 text-blue-600" />
-                            <span className="text-base font-bold">Tomar Foto / Subir ID</span>
+                            <span className="text-base font-bold">{t('Tomar Foto / Subir ID')}</span>
                           </div>
                         </div>
                       )}
@@ -7270,14 +7435,14 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
 
                     <div className="col-span-2 md:col-span-1">
                       <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3 flex items-center justify-between">
-                        <span>Captura Selfie</span>
-                        {formData.selfie && <span className="text-emerald-600 font-black text-xs">✓ Capturado</span>}
+                        <span>{t('Captura Selfie')}</span>
+                        {formData.selfie && <span className="text-emerald-600 font-black text-xs">{t('✓ Capturado')}</span>}
                       </label>
                       {formData.selfie ? (
                         <div className="relative w-full h-36 rounded-2xl overflow-hidden border-2 border-emerald-500 bg-black group">
-                          <img src={formData.selfie} alt="Selfie" className="w-full h-full object-cover" />
+                          <img src={formData.selfie} alt={t('Selfie')} className="w-full h-full object-cover" />
                           <div className="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-2 transition-all">
-                            <button type="button" onClick={() => fileSelfieRef.current?.click()} className="px-3 py-1.5 bg-blue-600 text-white rounded-xl font-bold text-xs">Cambiar</button>
+                            <button type="button" onClick={() => fileSelfieRef.current?.click()} className="px-3 py-1.5 bg-blue-600 text-white rounded-xl font-bold text-xs">{t('Cambiar')}</button>
                             <button type="button" onClick={() => setFormData({ ...formData, selfie: '' })} className="p-2 bg-rose-600 text-white rounded-xl font-bold text-xs"><Trash2 size={16} /></button>
                           </div>
                         </div>
@@ -7288,7 +7453,7 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                         >
                           <div className="text-center">
                             <Camera size={24} className="mx-auto mb-2 text-amber-600" />
-                            <span className="text-base font-bold">Tomar Foto / Subir Selfie</span>
+                            <span className="text-base font-bold">{t('Tomar Foto / Subir Selfie')}</span>
                           </div>
                         </div>
                       )}
@@ -7300,8 +7465,8 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                           <Smartphone size={24} />
                         </div>
                         <div>
-                          <h4 className="font-black text-indigo-950 text-base">Escanear desde Teléfono Celular</h4>
-                          <p className="text-xs font-bold text-indigo-700/80">Genera un enlace o código QR para tomar las fotos directamente con la cámara de tu celular y sincronizarlas en vivo.</p>
+                          <h4 className="font-black text-indigo-950 text-base">{t('Escanear desde Teléfono Celular')}</h4>
+                          <p className="text-xs font-bold text-indigo-700/80">{t('Genera un enlace o código QR para tomar las fotos directamente con la cámara de tu celular y sincronizarlas en vivo.')}</p>
                         </div>
                       </div>
                       <button 
@@ -7309,7 +7474,7 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                         onClick={() => handleStartScanSession('docs')}
                         className="shrink-0 bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-3.5 rounded-2xl font-black text-xs uppercase tracking-widest shadow-xl shadow-indigo-600/20 transition-all active:scale-95 flex items-center gap-2"
                       >
-                        <QrCode size={18} /> Generar QR
+                        <QrCode size={18} /> {t('Generar QR')}
                       </button>
                     </div>
                   </>
@@ -7317,10 +7482,10 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                 {currentStep === 5 && ( /* Contrato */
                   <>
                     <div className="col-span-2">
-                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">Términos de Pago Asociados</label>
+                      <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">{t('Términos de Pago Asociados')}</label>
                       <select className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800" value={selectedDeal} onChange={(e) => setSelectedDeal(e.target.value)}>
-                        <option value="">-- Selecciona un plan --</option>
-                        {deals && deals.length > 0 ? deals.map(d => <option key={d.id || d.name} value={d.name}>{d.name} ({d.type})</option>) : <option>Sin planes</option>}
+                        <option value="">{t('-- Selecciona un plan --')}</option>
+                        {deals && deals.length > 0 ? deals.map(d => <option key={d.id || d.name} value={d.name}>{d.name} ({d.type})</option>) : <option>{t('Sin planes')}</option>}
                       </select>
                     </div>
 
@@ -7362,25 +7527,25 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                         
                         return (
                           <div className="col-span-2 bg-blue-50 p-6 rounded-2xl border border-blue-100 space-y-4">
-                            <h4 className="font-black text-blue-900 text-lg flex items-center gap-2"><CreditCard size={20} /> Resumen Financiero</h4>
+                            <h4 className="font-black text-blue-900 text-lg flex items-center gap-2"><CreditCard size={20} /> {t('Resumen Financiero')}</h4>
                             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                               <div>
-                                <p className="text-[11px] font-black uppercase tracking-widest text-blue-400 mb-1">Enganche</p>
+                                <p className="text-[11px] font-black uppercase tracking-widest text-blue-400 mb-1">{t('Enganche')}</p>
                                 <p className="text-2xl font-black text-blue-700">${upfront.toFixed(2)}</p>
                               </div>
                               <div>
-                                <p className="text-[11px] font-black uppercase tracking-widest text-blue-400 mb-1">Saldo a Financiar</p>
+                                <p className="text-[11px] font-black uppercase tracking-widest text-blue-400 mb-1">{t('Saldo a Financiar')}</p>
                                 <p className="text-2xl font-black text-blue-700">${balance.toFixed(2)}</p>
                                 {interestPercentage > 0 && (
                                   <p className="text-xs font-bold text-blue-500 mt-1">
-                                    (Incl. {globalSettings?.interest_type === 'Monto' ? `$${interestPercentage}` : `${interestPercentage}%`} de interés)
+                                    {t('(Incl.')} {globalSettings?.interest_type === 'Monto' ? `$${interestPercentage}` : `${interestPercentage}%`} {t('de interés)')}
                                   </p>
                                 )}
                               </div>
                               <div>
-                                <p className="text-[11px] font-black uppercase tracking-widest text-blue-400 mb-1">Pago cada {deal.frequency_days || 7} días</p>
+                                <p className="text-[11px] font-black uppercase tracking-widest text-blue-400 mb-1">{t('Pago cada')} {deal.frequency_days || 7} {t('días')}</p>
                                 <p className="text-2xl font-black text-blue-700">${perPayment.toFixed(2)}</p>
-                                <p className="text-xs font-bold text-blue-500 mt-1">({installments} pagos)</p>
+                                <p className="text-xs font-bold text-blue-500 mt-1">({installments} {t('pagos)')}</p>
                               </div>
                             </div>
                           </div>
@@ -7389,7 +7554,7 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                         return (
                           <div className="col-span-2 bg-emerald-50 p-6 rounded-2xl border border-emerald-100 flex items-center justify-between">
                             <div>
-                              <p className="text-[11px] font-black uppercase tracking-widest text-emerald-500 mb-1">Venta de Contado</p>
+                              <p className="text-[11px] font-black uppercase tracking-widest text-emerald-500 mb-1">{t('Venta de Contado')}</p>
                               <p className="text-3xl font-black text-emerald-800">${totalCost.toFixed(2)}</p>
                             </div>
                             <CheckSquare size={40} className="text-emerald-200" />
@@ -7401,15 +7566,15 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                     <div className="col-span-2 p-6 bg-slate-50 border border-slate-200 rounded-2xl flex items-start gap-4">
                       <input type="checkbox" className="mt-1 w-5 h-5 rounded text-blue-600 focus:ring-blue-500 border-slate-300" defaultChecked />
                       <div>
-                        <p className="font-bold text-slate-800">Aceptación de Contrato</p>
-                        <p className="text-base text-slate-500">Confirmo que he explicado al cliente los términos de pago, penalizaciones por mora y condiciones de uso del servicio. El cliente acepta continuar.</p>
+                        <p className="font-bold text-slate-800">{t('Aceptación de Contrato')}</p>
+                        <p className="text-base text-slate-500">{t('Confirmo que he explicado al cliente los términos de pago, penalizaciones por mora y condiciones de uso del servicio. El cliente acepta continuar.')}</p>
                       </div>
                     </div>
                   </>
                 )}
                 {currentStep === 6 && ( /* Firma */
                   <div className="col-span-2 space-y-6 text-center">
-                    <p className="text-base font-bold text-slate-600 uppercase tracking-widest">Firma Digital del Cliente</p>
+                    <p className="text-base font-bold text-slate-600 uppercase tracking-widest">{t('Firma Digital del Cliente')}</p>
                     <div className="w-full relative bg-white border-2 border-slate-300 rounded-3xl overflow-hidden shadow-sm">
                       <canvas 
                         ref={salesCanvasRef} 
@@ -7420,7 +7585,7 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                       {!formData.signature && (
                         <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-center text-slate-300">
                           <Edit size={32} className="mb-2 opacity-50" />
-                          <span className="font-bold">El cliente debe firmar aquí</span>
+                          <span className="font-bold">{t('El cliente debe firmar aquí')}</span>
                         </div>
                       )}
                       <button 
@@ -7431,11 +7596,11 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                         }}
                         className="absolute bottom-4 right-4 text-xs font-black bg-slate-100 hover:bg-slate-200 text-slate-500 px-4 py-2 rounded-xl"
                       >
-                        Limpiar Firma
+                        {t('Limpiar Firma')}
                       </button>
                     </div>
                     <div>
-                      <input type="text" className="w-64 mx-auto px-5 py-4 bg-white border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800 text-center" placeholder="Aclaración de firma" value={formData.signatureName || `${firstName} ${lastName}`.trim()} onChange={e => setFormData({...formData, signatureName: e.target.value})} />
+                      <input type="text" className="w-64 mx-auto px-5 py-4 bg-white border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800 text-center" placeholder={t('Aclaración de firma')} value={formData.signatureName || `${firstName} ${lastName}`.trim()} onChange={e => setFormData({...formData, signatureName: e.target.value})} />
                     </div>
 
                     {/* DeepLink for Signature Scanner */}
@@ -7445,8 +7610,8 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                           <Smartphone size={24} />
                         </div>
                         <div>
-                          <h4 className="font-black text-indigo-950 text-base">Escanear desde Teléfono Celular</h4>
-                          <p className="text-xs font-bold text-indigo-700/80">Genera un enlace o código QR para recabar la firma del cliente desde su propio celular.</p>
+                          <h4 className="font-black text-indigo-950 text-base">{t('Escanear desde Teléfono Celular')}</h4>
+                          <p className="text-xs font-bold text-indigo-700/80">{t('Genera un enlace o código QR para recabar la firma del cliente desde su propio celular.')}</p>
                         </div>
                       </div>
                       <button 
@@ -7454,7 +7619,7 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                         onClick={handleStartScanSession}
                         className="shrink-0 bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-3.5 rounded-2xl font-black text-xs uppercase tracking-widest shadow-xl shadow-indigo-600/20 transition-all flex items-center gap-2"
                       >
-                        <QrCode size={18} /> Generar QR
+                        <QrCode size={18} /> {t('Generar QR')}
                       </button>
                     </div>
 
@@ -7489,7 +7654,7 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                         type="button"
                         className="bg-slate-100 hover:bg-slate-200 border-2 border-slate-200 text-slate-700 px-8 py-4 rounded-2xl font-black text-xs uppercase tracking-widest transition-all flex items-center gap-2"
                       >
-                        <Printer size={18} /> Imprimir Vista Previa del Contrato
+                        <Printer size={18} /> {t('Imprimir Vista Previa del Contrato')}
                       </button>
                     </div>
                   </div>
@@ -7574,7 +7739,7 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                         }}
                         className="bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-600 px-6 py-3 rounded-2xl font-bold text-[11px] uppercase tracking-widest transition-all flex items-center gap-2"
                       >
-                        <Printer size={16} /> Vista Previa Contrato
+                        <Printer size={16} /> {t('Vista Previa Contrato')}
                       </button>
 
                       <button 
@@ -7601,7 +7766,7 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                         }}
                         className={`px-6 py-3 rounded-2xl font-bold text-[11px] uppercase tracking-widest transition-all flex items-center gap-2 ${((paymentFormData.method === 'Tarjeta Crédito' || paymentFormData.method === 'Tarjeta Débito') && !dynamicoreSuccess) ? 'bg-slate-100 text-slate-400 cursor-not-allowed' : 'bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-700'}`}
                       >
-                        <FileText size={16} /> Vista Previa Voucher
+                        <FileText size={16} /> {t('Vista Previa Voucher')}
                       </button>
                     </div>
                   </div>
@@ -7622,19 +7787,19 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                 </div>
 
                 <div>
-                  <h3 className="text-xl font-black text-slate-900">Escanear Documentos desde Móvil</h3>
-                  <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mt-1">Escanea el QR o copia el enlace</p>
+                  <h3 className="text-xl font-black text-slate-900">{t('Escanear Documentos desde Móvil')}</h3>
+                  <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mt-1">{t('Escanea el QR o copia el enlace')}</p>
                 </div>
 
                 <div className="bg-slate-50 p-6 rounded-3xl border border-slate-100 space-y-4">
                   <img 
                     src={`https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(scanDeepLink)}`} 
-                    alt="QR DeepLink" 
+                    alt={t('QR DeepLink')} 
                     className="w-48 h-48 rounded-2xl border-4 border-white shadow-md mx-auto" 
                   />
                   <div className="flex items-center justify-center gap-2 text-xs font-bold text-slate-500">
                     <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                    <span>Sincronización en vivo activa...</span>
+                    <span>{t('Sincronización en vivo activa...')}</span>
                   </div>
                 </div>
 
@@ -7656,12 +7821,12 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                       className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-black text-[11px] uppercase tracking-widest shrink-0 transition-all flex items-center gap-1.5"
                     >
                       {copiedLink ? <Check size={14} /> : <Copy size={14} />}
-                      <span>{copiedLink ? '¡Copiado!' : 'Copiar'}</span>
+                      <span>{copiedLink ? t('¡Copiado!') : t('Copiar')}</span>
                     </button>
                   </div>
 
                   <p className="text-[11px] text-slate-400 font-bold">
-                    Abre la cámara de tu celular, apunta al código QR o pega el enlace en el navegador de tu teléfono.
+                    {t('Abre la cámara de tu celular, apunta al código QR o pega el enlace en el navegador de tu teléfono.')}
                   </p>
                 </div>
 
@@ -7670,7 +7835,7 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                   onClick={() => setShowScanModal(false)}
                   className="w-full bg-slate-900 hover:bg-slate-800 text-white py-3.5 rounded-2xl font-black text-xs uppercase tracking-widest transition-all"
                 >
-                  Entendido / Listo
+                  {t('Entendido / Listo')}
                 </button>
               </div>
             </div>
@@ -7689,17 +7854,21 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                 dealId: selectedDeal,
                 ...formData,
                 signature: currentStep === 6 && salesSignaturePadRef.current && !salesSignaturePadRef.current.isEmpty() ? salesSignaturePadRef.current.toDataURL('image/png') : formData.signature
-              })} className="px-6 py-3 text-slate-400 hover:text-slate-600 font-bold transition-colors">Guardar Borrador y Salir</button>
+              })} className="px-6 py-3 text-slate-400 hover:text-slate-600 font-bold transition-colors">{t('Guardar Borrador y Salir')}</button>
             ) : <div />}
             <div className="flex gap-4">
               {currentStep > 1 && !(currentStep === 7 && dynamicoreSuccess) && (
-                <button onClick={() => setCurrentStep(currentStep - 1)} disabled={isSubmitting} className="px-8 py-4 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold rounded-2xl transition-colors disabled:opacity-50">Atrás</button>
+                <button onClick={() => setCurrentStep(currentStep - 1)} disabled={isSubmitting} className="px-8 py-4 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold rounded-2xl transition-colors disabled:opacity-50">{t('Atrás')}</button>
               )}
               {currentStep < steps.length ? (
                 <button onClick={() => {
                   if (currentStep === 1) {
                     if (!selectedProductId || !formData.serialNumber) {
                       alert('Por favor selecciona un dispositivo y proporciona un número de serie.');
+                      return;
+                    }
+                    if (!/^\d{14,16}$/.test(String(formData.serialNumber).replace(/[\s-]/g, ''))) {
+                      alert('El IMEI del dispositivo es obligatorio y debe contener de 14 a 16 dígitos.');
                       return;
                     }
                   }
@@ -7736,7 +7905,7 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                     }
                   }
                   setCurrentStep(currentStep + 1);
-                }} disabled={isSubmitting} className="px-8 py-4 bg-blue-600 hover:bg-blue-700 shadow-lg shadow-blue-600/30 text-white font-bold rounded-2xl transition-all disabled:opacity-50">Siguiente</button>
+                }} disabled={isSubmitting} className="px-8 py-4 bg-blue-600 hover:bg-blue-700 shadow-lg shadow-blue-600/30 text-white font-bold rounded-2xl transition-all disabled:opacity-50">{t('Siguiente')}</button>
               ) : (
                 <>
                   <button 
@@ -7753,6 +7922,8 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                           selfie: formData.selfie,
                           client_name: `${firstName} ${lastName}`.trim(),
                           email: '', 
+                          imei: formData.serialNumber || selectedProduct?.imei || '',
+                          serial_number: formData.serialNumber || selectedProduct?.imei || '',
                           client_number: formData.idNumber || Date.now().toString(),
                           document_number: formData.idNumber || '',
                           phone: formData.phoneMain,
@@ -7796,14 +7967,14 @@ const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDelete
                           onBack(); // Cierra el asistente
                         }
                       } catch (e) {
-                        alert('Error al guardar la venta y el pago');
+                        alert('Error al guardar la venta y el pago: ' + (e?.response?.data?.error || e?.message || ''));
                       } finally {
                         setIsSubmitting(false);
                       }
                     }} 
                     className="px-8 py-4 bg-emerald-500 hover:bg-emerald-600 shadow-lg shadow-emerald-500/30 text-white font-bold rounded-2xl transition-all flex items-center gap-2 disabled:opacity-50"
                   >
-                    {isSubmitting ? <RefreshCw size={20} className="animate-spin" /> : <CheckSquare size={20} />} Finalizar Venta y Pago
+                    {isSubmitting ? <RefreshCw size={20} className="animate-spin" /> : <CheckSquare size={20} />} {t('Finalizar Venta y Pago')}
                   </button>
                 </>
               )}
@@ -7850,43 +8021,43 @@ const ActionModal = ({ open, onClose, onSave, action = null }) => {
         <div className="p-6 border-b border-slate-100 flex justify-between items-center bg-slate-50/50">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 bg-blue-100 rounded-xl flex items-center justify-center text-blue-600"><Zap size={20} /></div>
-            <h2 className="text-xl font-black text-slate-800 tracking-tight">{action ? 'Editar Acción' : 'Nueva Acción'}</h2>
+            <h2 className="text-xl font-black text-slate-800 tracking-tight">{action ? t('Editar Acción') : t('Nueva Acción')}</h2>
           </div>
           <button onClick={onClose} className="p-2 text-slate-400 hover:bg-slate-100 rounded-full transition-colors"><X size={20} /></button>
         </div>
         <div className="p-5 md:p-8 overflow-y-auto flex-1 space-y-6">
           <div>
-            <label className="block text-sm font-black text-slate-500 uppercase tracking-widest mb-2">Descripción / Asunto</label>
-            <input type="text" className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all font-medium text-slate-800" value={formData.description} onChange={(e) => setFormData({...formData, description: e.target.value})} placeholder="Ej. Revisar instalación..." />
+            <label className="block text-sm font-black text-slate-500 uppercase tracking-widest mb-2">{t('Descripción / Asunto')}</label>
+            <input type="text" className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all font-medium text-slate-800" value={formData.description} onChange={(e) => setFormData({...formData, description: e.target.value})} placeholder={t('Ej. Revisar instalación...')} />
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div>
-              <label className="block text-sm font-black text-slate-500 uppercase tracking-widest mb-2">Tipo</label>
+              <label className="block text-sm font-black text-slate-500 uppercase tracking-widest mb-2">{t('Tipo')}</label>
               <select className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 font-medium text-slate-800" value={formData.type} onChange={(e) => setFormData({...formData, type: e.target.value})}>
-                <option>Soporte</option><option>Mantenimiento</option><option>Cobranza</option><option>Instalación</option><option>Otro</option>
+                <option>{t('Soporte')}</option><option>{t('Mantenimiento')}</option><option>{t('Cobranza')}</option><option>{t('Instalación')}</option><option>{t('Otro')}</option>
               </select>
             </div>
             <div>
-              <label className="block text-sm font-black text-slate-500 uppercase tracking-widest mb-2">Estado</label>
+              <label className="block text-sm font-black text-slate-500 uppercase tracking-widest mb-2">{t('Estado')}</label>
               <select className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 font-medium text-slate-800" value={formData.status} onChange={(e) => setFormData({...formData, status: e.target.value})}>
-                <option>Pendiente</option><option>En Proceso</option><option>Completado</option>
+                <option>{t('Pendiente')}</option><option>{t('En Proceso')}</option><option>{t('Completado')}</option>
               </select>
             </div>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div>
-              <label className="block text-sm font-black text-slate-500 uppercase tracking-widest mb-2">Asignado a</label>
-              <input type="text" className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 font-medium text-slate-800" value={formData.assigned_to} onChange={(e) => setFormData({...formData, assigned_to: e.target.value})} placeholder="Nombre del agente" />
+              <label className="block text-sm font-black text-slate-500 uppercase tracking-widest mb-2">{t('Asignado a')}</label>
+              <input type="text" className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 font-medium text-slate-800" value={formData.assigned_to} onChange={(e) => setFormData({...formData, assigned_to: e.target.value})} placeholder={t('Nombre del agente')} />
             </div>
             <div>
-              <label className="block text-sm font-black text-slate-500 uppercase tracking-widest mb-2">Fecha Límite</label>
+              <label className="block text-sm font-black text-slate-500 uppercase tracking-widest mb-2">{t('Fecha Límite')}</label>
               <input type="date" className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 font-medium text-slate-800" value={formData.due_date} onChange={(e) => setFormData({...formData, due_date: e.target.value})} />
             </div>
           </div>
         </div>
         <div className="p-6 border-t border-slate-100 bg-slate-50/50 flex justify-end gap-3">
-          <button onClick={onClose} className="px-6 py-2.5 text-slate-500 hover:bg-slate-200 font-bold rounded-xl transition-colors">Cancelar</button>
-          <button onClick={() => { onSave(formData); onClose(); }} className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl transition-colors shadow-md">Guardar Acción</button>
+          <button onClick={onClose} className="px-6 py-2.5 text-slate-500 hover:bg-slate-200 font-bold rounded-xl transition-colors">{t('Cancelar')}</button>
+          <button onClick={() => { onSave(formData); onClose(); }} className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl transition-colors shadow-md">{t('Guardar Acción')}</button>
         </div>
       </div>
     </div>
@@ -7898,7 +8069,7 @@ const PlaceholderView = ({ title, subtitle }) => (
     <PageHeader title={title} subtitle={subtitle} />
     <div className="bg-white p-20 rounded-[40px] border border-slate-100 shadow-sm text-center">
       <div className="w-16 h-16 bg-slate-50 rounded-2xl flex items-center justify-center mx-auto mb-6"><Zap size={32} className="text-slate-200" /></div>
-      <p className="text-slate-300 font-black uppercase tracking-widest text-base">Módulo en preparación</p>
+      <p className="text-slate-300 font-black uppercase tracking-widest text-base">{t('Módulo en preparación')}</p>
     </div>
   </div>
 );
@@ -8000,35 +8171,35 @@ const TransferenciasView = ({ stores, inventory, session, refreshData, users, pr
   return (
     <div className="space-y-10 pb-20 relative">
       <div className="flex justify-between items-center">
-        <PageHeader title="Transferencias" subtitle="Historial y movimientos de inventario" />
+        <PageHeader title={t('Transferencias')} subtitle="Historial y movimientos de inventario" />
         <button 
           onClick={handleOpenModal} 
           className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-2xl font-black text-xs uppercase tracking-widest shadow-xl shadow-blue-600/30 transition-all flex items-center gap-2"
         >
-          <Plus size={16} /> Nueva Transferencia
+          <Plus size={16} /> {t('Nueva Transferencia')}
         </button>
       </div>
 
       <div className="bg-white p-6 rounded-[32px] shadow-sm border border-slate-100 flex flex-wrap gap-4">
         <div className="flex-1 min-w-[200px]">
-          <label className="text-xs font-black uppercase tracking-widest text-slate-400 mb-2 block">Filtrar por Origen</label>
+          <label className="text-xs font-black uppercase tracking-widest text-slate-400 mb-2 block">{t('Filtrar por Origen')}</label>
           <select value={filterOrigin} onChange={e => setFilterOrigin(e.target.value)} className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3 px-4 font-bold text-slate-700 outline-none focus:border-blue-500 transition-all">
-            <option value="">Todas las tiendas</option>
+            <option value="">{t('Todas las tiendas')}</option>
             {stores?.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select>
         </div>
         <div className="flex-1 min-w-[200px]">
-          <label className="text-xs font-black uppercase tracking-widest text-slate-400 mb-2 block">Filtrar por Destino</label>
+          <label className="text-xs font-black uppercase tracking-widest text-slate-400 mb-2 block">{t('Filtrar por Destino')}</label>
           <select value={filterDest} onChange={e => setFilterDest(e.target.value)} className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3 px-4 font-bold text-slate-700 outline-none focus:border-blue-500 transition-all">
-            <option value="">Todas las tiendas</option>
+            <option value="">{t('Todas las tiendas')}</option>
             {stores?.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select>
         </div>
         {session?.role === 'admin' && (
           <div className="flex-1 min-w-[200px]">
-            <label className="text-xs font-black uppercase tracking-widest text-slate-400 mb-2 block">Filtrar por Usuario</label>
+            <label className="text-xs font-black uppercase tracking-widest text-slate-400 mb-2 block">{t('Filtrar por Usuario')}</label>
             <select value={filterUser} onChange={e => setFilterUser(e.target.value)} className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3 px-4 font-bold text-slate-700 outline-none focus:border-blue-500 transition-all">
-              <option value="">Todos los usuarios</option>
+              <option value="">{t('Todos los usuarios')}</option>
               {users?.filter(u => ['admin', 'manager'].includes(u.role)).map(u => <option key={u.id} value={u.id}>{u.name} ({u.role})</option>)}
             </select>
           </div>
@@ -8037,27 +8208,27 @@ const TransferenciasView = ({ stores, inventory, session, refreshData, users, pr
 
       <div className="bg-white rounded-[32px] shadow-sm border border-slate-100 overflow-hidden">
         {loading ? (
-          <div className="p-10 text-center text-slate-500 font-bold">Cargando transferencias...</div>
+          <div className="p-10 text-center text-slate-500 font-bold">{t('Cargando transferencias...')}</div>
         ) : transfers.length === 0 ? (
           <div className="p-10 text-center">
             <div className="w-16 h-16 bg-slate-50 text-slate-300 rounded-full flex items-center justify-center mx-auto mb-4">
               <ArrowRightLeft size={24} />
             </div>
-            <p className="text-lg font-bold text-slate-800">No hay transferencias registradas</p>
-            <p className="text-sm text-slate-500">Ajusta los filtros o crea una nueva transferencia.</p>
+            <p className="text-lg font-bold text-slate-800">{t('No hay transferencias registradas')}</p>
+            <p className="text-sm text-slate-500">{t('Ajusta los filtros o crea una nueva transferencia.')}</p>
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead className="bg-slate-50/50">
                 <tr>
-                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-widest">ID / Fecha</th>
-                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-widest">Origen</th>
-                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-widest">Destino</th>
-                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-widest">Cant. Equipos</th>
-                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-widest">Usuario</th>
-                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-widest">Estado</th>
-                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-widest text-right">Acciones</th>
+                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-widest">{t('ID / Fecha')}</th>
+                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-widest">{t('Origen')}</th>
+                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-widest">{t('Destino')}</th>
+                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-widest">{t('Cant. Equipos')}</th>
+                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-widest">{t('Usuario')}</th>
+                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-widest">{t('Estado')}</th>
+                  <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-widest text-right">{t('Acciones')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-50">
@@ -8069,19 +8240,19 @@ const TransferenciasView = ({ stores, inventory, session, refreshData, users, pr
                     </td>
                     <td className="px-6 py-4 font-bold text-slate-700">{t.origin_store_name || `Tienda ${t.origin_store_id}`}</td>
                     <td className="px-6 py-4 font-bold text-slate-700">{t.dest_store_name || `Tienda ${t.dest_store_id}`}</td>
-                    <td className="px-6 py-4 font-bold text-blue-600">{t.total_items} equipos</td>
+                    <td className="px-6 py-4 font-bold text-blue-600">{t.total_items} {t('equipos')}</td>
                     <td className="px-6 py-4 font-medium text-slate-600">{t.user_name || `User ${t.user_id}`}</td>
                     <td className="px-6 py-4">
                       {t.is_reverted ? (
-                        <span className="px-3 py-1 bg-rose-50 text-rose-600 font-bold text-[10px] uppercase tracking-widest rounded-md">Revertida</span>
+                        <span className="px-3 py-1 bg-rose-50 text-rose-600 font-bold text-[10px] uppercase tracking-widest rounded-md">{t('Revertida')}</span>
                       ) : (
-                        <span className="px-3 py-1 bg-emerald-50 text-emerald-600 font-bold text-[10px] uppercase tracking-widest rounded-md">Completada</span>
+                        <span className="px-3 py-1 bg-emerald-50 text-emerald-600 font-bold text-[10px] uppercase tracking-widest rounded-md">{t('Completada')}</span>
                       )}
                     </td>
                     <td className="px-6 py-4 text-right">
                       {!t.is_reverted && (
                         <button onClick={() => handleRevert(t.id)} className="text-rose-500 hover:text-rose-700 hover:bg-rose-50 px-3 py-1.5 rounded-xl font-bold text-xs uppercase tracking-widest transition-colors flex items-center gap-1 inline-flex">
-                          <RotateCcw size={14} /> Revertir
+                          <RotateCcw size={14} /> {t('Revertir')}
                         </button>
                       )}
                     </td>
@@ -8099,8 +8270,8 @@ const TransferenciasView = ({ stores, inventory, session, refreshData, users, pr
           <div className="bg-white rounded-[40px] shadow-2xl border border-slate-100 w-full max-w-5xl max-h-[90vh] overflow-hidden flex flex-col relative animate-in zoom-in-95 duration-200">
             <div className="p-6 md:p-8 border-b border-slate-100 flex justify-between items-center bg-slate-50/50">
               <div>
-                <h3 className="text-2xl font-black text-slate-800 tracking-tight">Nueva Transferencia</h3>
-                <p className="text-sm font-medium text-slate-500 mt-1">Mueve dispositivos entre tiendas de forma segura.</p>
+                <h3 className="text-2xl font-black text-slate-800 tracking-tight">{t('Nueva Transferencia')}</h3>
+                <p className="text-sm font-medium text-slate-500 mt-1">{t('Mueve dispositivos entre tiendas de forma segura.')}</p>
               </div>
               <button onClick={() => setShowModal(false)} className="w-10 h-10 bg-white border border-slate-200 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-600 hover:bg-slate-50 transition-all shadow-sm">
                 <X size={20} />
@@ -8111,21 +8282,21 @@ const TransferenciasView = ({ stores, inventory, session, refreshData, users, pr
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div className="bg-slate-50 p-6 rounded-[24px] border border-slate-200">
                   <label className="text-xs font-black uppercase text-slate-500 tracking-widest block mb-2">
-                    Tienda Origen {centralStore ? '(Central Autorizada)' : ''}
+                    {t('Tienda Origen')} {centralStore ? t('(Central Autorizada)') : ''}
                   </label>
                   <select value={originStoreId} onChange={e => { setOriginStoreId(e.target.value); setSelectedItems([]); setModelFilter(''); }} className="w-full bg-white border-2 border-slate-200 rounded-xl py-3 px-4 font-bold outline-none focus:border-blue-500 transition-all">
-                    <option value="">-- Seleccionar origen --</option>
+                    <option value="">{t('-- Seleccionar origen --')}</option>
                     {selectableOriginStores?.map(s => (
                       <option key={s.id} value={s.id}>
-                        {s.name} {s.is_central_store ? '★ (Tienda Central)' : ''}
+                        {s.name} {s.is_central_store ? t('★ (Tienda Central)') : ''}
                       </option>
                     ))}
                   </select>
                 </div>
                 <div className="bg-slate-50 p-6 rounded-[24px] border border-slate-200">
-                  <label className="text-xs font-black uppercase text-slate-500 tracking-widest block mb-2">Tienda Destino</label>
+                  <label className="text-xs font-black uppercase text-slate-500 tracking-widest block mb-2">{t('Tienda Destino')}</label>
                   <select value={destStoreId} onChange={e => setDestStoreId(e.target.value)} className="w-full bg-white border-2 border-slate-200 rounded-xl py-3 px-4 font-bold outline-none focus:border-emerald-500 transition-all">
-                    <option value="">-- Seleccionar destino --</option>
+                    <option value="">{t('-- Seleccionar destino --')}</option>
                     {stores?.filter(s => String(s.id) !== String(originStoreId)).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
                   </select>
                 </div>
@@ -8134,12 +8305,12 @@ const TransferenciasView = ({ stores, inventory, session, refreshData, users, pr
               {originStoreId && (
                 <div className="bg-white border border-slate-200 rounded-[24px] overflow-hidden">
                   <div className="bg-slate-50 px-6 py-4 border-b border-slate-200 flex justify-between items-center gap-4">
-                    <h4 className="font-black text-slate-800 flex-shrink-0">Inventario Disponible ({originInventory.length})</h4>
+                    <h4 className="font-black text-slate-800 flex-shrink-0">{t('Inventario Disponible (')}{originInventory.length})</h4>
                     <select 
                       className="bg-white border border-slate-200 rounded-xl py-2 px-3 text-sm font-bold text-slate-600 outline-none focus:border-blue-500 w-64"
                       onChange={e => setModelFilter(e.target.value)}
                     >
-                      <option value="">Todos los modelos</option>
+                      <option value="">{t('Todos los modelos')}</option>
                       {Array.from(new Set(originInventory.map(i => `${i.model}|||${i.variant || ''}`))).map(mStr => {
                         const [m, v] = mStr.split('|||');
                         const prod = products?.find(p => {
@@ -8164,7 +8335,7 @@ const TransferenciasView = ({ stores, inventory, session, refreshData, users, pr
                         );
                       })}
                     </select>
-                    <span className="text-xs font-bold text-slate-500 uppercase tracking-widest bg-white px-3 py-1 rounded-full border border-slate-200 flex-shrink-0">{selectedItems.length} seleccionados</span>
+                    <span className="text-xs font-bold text-slate-500 uppercase tracking-widest bg-white px-3 py-1 rounded-full border border-slate-200 flex-shrink-0">{selectedItems.length} {t('seleccionados')}</span>
                   </div>
                   <div className="max-h-72 overflow-y-auto">
                     <table className="w-full text-left">
@@ -8184,8 +8355,8 @@ const TransferenciasView = ({ stores, inventory, session, refreshData, users, pr
                               return filteredIds.length > 0 && filteredIds.every(id => selectedItems.includes(id));
                             })()
                           } className="rounded text-blue-600 focus:ring-blue-500 w-4 h-4" /></th>
-                          <th className="px-4 py-3 text-xs font-black text-slate-400 uppercase tracking-widest">Modelo</th>
-                          <th className="px-4 py-3 text-xs font-black text-slate-400 uppercase tracking-widest">IMEI</th>
+                          <th className="px-4 py-3 text-xs font-black text-slate-400 uppercase tracking-widest">{t('Modelo')}</th>
+                          <th className="px-4 py-3 text-xs font-black text-slate-400 uppercase tracking-widest">{t('IMEI')}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-50">
@@ -8217,7 +8388,7 @@ const TransferenciasView = ({ stores, inventory, session, refreshData, users, pr
                         })}
                         {(modelFilter ? originInventory.filter(i => `${i.model}|||${i.variant || ''}` === modelFilter) : originInventory).length === 0 && (
                           <tr>
-                            <td colSpan="3" className="px-6 py-8 text-center text-slate-400 font-medium">No hay inventario disponible.</td>
+                            <td colSpan="3" className="px-6 py-8 text-center text-slate-400 font-medium">{t('No hay inventario disponible.')}</td>
                           </tr>
                         )}
                       </tbody>
@@ -8229,14 +8400,14 @@ const TransferenciasView = ({ stores, inventory, session, refreshData, users, pr
             
             <div className="p-6 border-t border-slate-100 bg-slate-50 flex justify-end gap-3">
               <button onClick={() => setShowModal(false)} className="px-6 py-3 bg-white border border-slate-200 text-slate-600 font-bold rounded-2xl hover:bg-slate-50 transition-all text-xs uppercase tracking-widest">
-                Cancelar
+                {t('Cancelar')}
               </button>
               <button 
                 onClick={handleTransfer} 
                 disabled={selectedItems.length === 0 || !destStoreId}
                 className="px-8 py-3 bg-emerald-600 text-white font-black rounded-2xl hover:bg-emerald-700 transition-all shadow-lg shadow-emerald-600/30 text-xs uppercase tracking-widest disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
               >
-                <ArrowRightLeft size={16} /> Transferir ({selectedItems.length}) Equipos
+                <ArrowRightLeft size={16} /> {t('Transferir (')}{selectedItems.length}{t(') Equipos')}
               </button>
             </div>
           </div>
@@ -8301,7 +8472,7 @@ const ApiKeyManagementView = ({ session }) => {
     <div className="space-y-10 pb-20 relative">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <PageHeader 
-          title="Integraciones API & Webhooks" 
+          title={t('Integraciones API & Webhooks')} 
           subtitle="Credenciales de acceso para consumo de servicios Bantos LMS por sistemas terceros" 
         />
         <div className="flex items-center gap-3">
@@ -8311,29 +8482,29 @@ const ApiKeyManagementView = ({ session }) => {
             rel="noopener noreferrer" 
             className="bg-slate-100 hover:bg-slate-200 text-slate-700 px-5 py-3 rounded-2xl font-black text-xs uppercase tracking-widest transition-all flex items-center gap-2 border border-slate-200"
           >
-            <BookOpen size={16} /> Documentación Swagger
+            <BookOpen size={16} /> {t('Documentación Swagger')}
           </a>
           <button 
             onClick={() => setShowCreateModal(true)} 
             className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-2xl font-black text-xs uppercase tracking-widest shadow-xl shadow-blue-600/30 transition-all flex items-center gap-2"
           >
-            <Plus size={16} /> Nueva API Key
+            <Plus size={16} /> {t('Nueva API Key')}
           </button>
         </div>
       </div>
 
       <div className="bg-white rounded-[32px] shadow-sm border border-slate-100 overflow-hidden">
         {loading ? (
-          <div className="p-10 text-center text-slate-500 font-bold">Cargando API Keys...</div>
+          <div className="p-10 text-center text-slate-500 font-bold">{t('Cargando API Keys...')}</div>
         ) : apiKeys.length === 0 ? (
           <div className="p-16 text-center space-y-4">
             <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-2xl flex items-center justify-center mx-auto">
               <KeyRound size={32} />
             </div>
             <div>
-              <p className="text-lg font-bold text-slate-800">No hay API Keys generadas</p>
+              <p className="text-lg font-bold text-slate-800">{t('No hay API Keys generadas')}</p>
               <p className="text-sm text-slate-500 max-w-md mx-auto mt-1">
-                Crea una API Key para conectar sistemas externos (ERP, CRM, Pasarelas) con la API RESTful de Bantos LMS.
+                {t('Crea una API Key para conectar sistemas externos (ERP, CRM, Pasarelas) con la API RESTful de Bantos LMS.')}
               </p>
             </div>
           </div>
@@ -8342,12 +8513,12 @@ const ApiKeyManagementView = ({ session }) => {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-100 text-[11px] font-black uppercase tracking-widest text-slate-400">
-                  <th className="py-4 px-6">Nombre Integración</th>
-                  <th className="py-4 px-6">API Key (Client ID)</th>
-                  <th className="py-4 px-6">Fecha Creación</th>
-                  <th className="py-4 px-6">Último Uso</th>
-                  <th className="py-4 px-6">Estado</th>
-                  <th className="py-4 px-6 text-right">Acción</th>
+                  <th className="py-4 px-6">{t('Nombre Integración')}</th>
+                  <th className="py-4 px-6">{t('API Key (Client ID)')}</th>
+                  <th className="py-4 px-6">{t('Fecha Creación')}</th>
+                  <th className="py-4 px-6">{t('Último Uso')}</th>
+                  <th className="py-4 px-6">{t('Estado')}</th>
+                  <th className="py-4 px-6 text-right">{t('Acción')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -8363,16 +8534,16 @@ const ApiKeyManagementView = ({ session }) => {
                       {new Date(k.created_at).toLocaleDateString()}
                     </td>
                     <td className="py-4 px-6 text-xs text-slate-500 font-medium">
-                      {k.last_used_at ? new Date(k.last_used_at).toLocaleString() : 'Nunca'}
+                      {k.last_used_at ? new Date(k.last_used_at).toLocaleString() : t('Nunca')}
                     </td>
                     <td className="py-4 px-6">
                       {k.status === 'active' ? (
                         <span className="bg-emerald-50 text-emerald-600 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider">
-                          Activa
+                          {t('Activa')}
                         </span>
                       ) : (
                         <span className="bg-red-50 text-red-600 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider">
-                          Revocada
+                          {t('Revocada')}
                         </span>
                       )}
                     </td>
@@ -8382,7 +8553,7 @@ const ApiKeyManagementView = ({ session }) => {
                           onClick={() => handleRevoke(k.id, k.name)}
                           className="text-xs font-bold text-red-500 hover:text-red-700 hover:bg-red-50 px-3 py-1.5 rounded-xl transition-all"
                         >
-                          Revocar
+                          {t('Revocar')}
                         </button>
                       )}
                     </td>
@@ -8400,32 +8571,32 @@ const ApiKeyManagementView = ({ session }) => {
           <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm" onClick={() => setShowCreateModal(false)} />
           <div className="bg-white rounded-[36px] shadow-2xl border border-slate-100 w-full max-w-lg overflow-hidden flex flex-col relative z-10">
             <div className="p-6 border-b border-slate-100 flex justify-between items-center bg-slate-50/50">
-              <h3 className="text-xl font-black text-slate-800 tracking-tight">Nueva API Key de Integración</h3>
+              <h3 className="text-xl font-black text-slate-800 tracking-tight">{t('Nueva API Key de Integración')}</h3>
               <button onClick={() => setShowCreateModal(false)} className="w-9 h-9 bg-white border border-slate-200 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-600 transition-all">
                 <X size={18} />
               </button>
             </div>
             <form onSubmit={handleCreate} className="p-6 space-y-6">
               <div>
-                <label className="text-xs font-black uppercase text-slate-500 tracking-widest block mb-2">Nombre de la Integración / Sistema</label>
+                <label className="text-xs font-black uppercase text-slate-500 tracking-widest block mb-2">{t('Nombre de la Integración / Sistema')}</label>
                 <input 
                   type="text" 
                   required 
-                  placeholder="Ej: ERP SAP, CRM Hubspot, Pasarela Externa..." 
+                  placeholder={t('Ej: ERP SAP, CRM Hubspot, Pasarela Externa...')} 
                   value={newKeyName} 
                   onChange={e => setNewKeyName(e.target.value)} 
                   className="w-full bg-slate-50 border-2 border-slate-200 rounded-xl py-3 px-4 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all"
                 />
               </div>
               <div className="bg-blue-50/70 border border-blue-200 rounded-2xl p-4 text-xs font-medium text-blue-900 leading-relaxed">
-                Al generar la API Key, el sistema emitirá un <strong>API Secret</strong> único. Deberás resguardarlo en tu servidor seguro para la autenticación vía token JWT.
+                {t('Al generar la API Key, el sistema emitirá un')} <strong>{t('API Secret')}</strong> {t('único. Deberás resguardarlo en tu servidor seguro para la autenticación vía token JWT.')}
               </div>
               <div className="flex justify-end gap-3 pt-2">
                 <button type="button" onClick={() => setShowCreateModal(false)} className="px-5 py-3 bg-white border border-slate-200 text-slate-600 font-bold rounded-2xl text-xs uppercase tracking-widest hover:bg-slate-50 transition-all">
-                  Cancelar
+                  {t('Cancelar')}
                 </button>
                 <button type="submit" className="px-6 py-3 bg-blue-600 text-white font-black rounded-2xl text-xs uppercase tracking-widest shadow-lg shadow-blue-600/30 hover:bg-blue-700 transition-all">
-                  Generar Credenciales
+                  {t('Generar Credenciales')}
                 </button>
               </div>
             </form>
@@ -8444,34 +8615,34 @@ const ApiKeyManagementView = ({ session }) => {
                   <ShieldCheck size={20} />
                 </div>
                 <div>
-                  <h3 className="text-lg font-black text-amber-950 tracking-tight">API Key Generada Exitosamente</h3>
-                  <p className="text-xs font-bold text-amber-700">Copia tus credenciales antes de cerrar esta ventana</p>
+                  <h3 className="text-lg font-black text-amber-950 tracking-tight">{t('API Key Generada Exitosamente')}</h3>
+                  <p className="text-xs font-bold text-amber-700">{t('Copia tus credenciales antes de cerrar esta ventana')}</p>
                 </div>
               </div>
             </div>
             <div className="p-6 space-y-6">
               <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-4 text-xs font-bold text-amber-900 leading-relaxed">
-                ⚠️ El <strong>API Secret</strong> sólo se muestra en este momento. Por razones de seguridad no volverá a mostrarse en la plataforma.
+                {t('⚠️ El')} <strong>{t('API Secret')}</strong> {t('sólo se muestra en este momento. Por razones de seguridad no volverá a mostrarse en la plataforma.')}
               </div>
               <div className="space-y-4">
                 <div>
-                  <label className="text-[10px] font-black uppercase text-slate-400 tracking-widest block mb-1">API Key (Public Identifier)</label>
+                  <label className="text-[10px] font-black uppercase text-slate-400 tracking-widest block mb-1">{t('API Key (Public Identifier)')}</label>
                   <div className="flex gap-2">
                     <input readOnly value={createdSecretData.api_key} className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 font-mono text-xs font-bold text-slate-800" />
-                    <button onClick={() => { navigator.clipboard.writeText(createdSecretData.api_key); alert('API Key copiada'); }} className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 rounded-xl text-xs font-bold text-slate-700">Copiar</button>
+                    <button onClick={() => { navigator.clipboard.writeText(createdSecretData.api_key); alert('API Key copiada'); }} className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 rounded-xl text-xs font-bold text-slate-700">{t('Copiar')}</button>
                   </div>
                 </div>
                 <div>
-                  <label className="text-[10px] font-black uppercase text-slate-400 tracking-widest block mb-1">API Secret (Private Key)</label>
+                  <label className="text-[10px] font-black uppercase text-slate-400 tracking-widest block mb-1">{t('API Secret (Private Key)')}</label>
                   <div className="flex gap-2">
                     <input readOnly value={createdSecretData.api_secret} className="flex-1 bg-amber-50/50 border border-amber-300 rounded-xl px-4 py-2.5 font-mono text-xs font-bold text-amber-900" />
-                    <button onClick={() => { navigator.clipboard.writeText(createdSecretData.api_secret); alert('API Secret copiado'); }} className="px-4 py-2.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold shadow-md shadow-amber-600/20">Copiar Secret</button>
+                    <button onClick={() => { navigator.clipboard.writeText(createdSecretData.api_secret); alert('API Secret copiado'); }} className="px-4 py-2.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold shadow-md shadow-amber-600/20">{t('Copiar Secret')}</button>
                   </div>
                 </div>
               </div>
               <div className="pt-2">
                 <button onClick={() => setCreatedSecretData(null)} className="w-full py-4 bg-slate-900 hover:bg-slate-800 text-white font-black rounded-2xl text-xs uppercase tracking-widest shadow-xl transition-all">
-                  He guardado mi API Secret de forma segura
+                  {t('He guardado mi API Secret de forma segura')}
                 </button>
               </div>
             </div>
@@ -8484,6 +8655,7 @@ const ApiKeyManagementView = ({ session }) => {
 
 // --- APP PRINCIPAL ---
 const App = () => {
+  const { t } = useTranslation();
   const getScanSessionParam = () => {
     try {
       const searchParams = new URLSearchParams(window.location.search);
@@ -8647,6 +8819,10 @@ const App = () => {
   }, [session, activeScope]);
   useEffect(() => {
     const reqInterceptor = axios.interceptors.request.use(config => {
+      try {
+        const tk = JSON.parse(localStorage.getItem('bantos_session') || 'null')?.token;
+        if (tk && !config.headers?.Authorization) { config.headers = config.headers || {}; config.headers.Authorization = `Bearer ${tk}`; }
+      } catch (_) { /* sin token */ }
       if (session && config.method !== 'get') {
         config.headers = config.headers || {};
         if (session.username) config.headers['X-Actor-Username'] = session.username;
@@ -8684,6 +8860,25 @@ const App = () => {
         }, 600);
       }
       return response;
+    }, async error => {
+      const orig = error.config;
+      const code = error.response?.data?.code;
+      if (error.response?.status === 401 && (code === 'TOKEN_EXPIRED' || code === 'TOKEN_INVALID') && orig && !orig._retried && !String(orig.url || '').includes('/auth/refresh')) {
+        orig._retried = true;
+        try {
+          const cur = JSON.parse(localStorage.getItem('bantos_session') || 'null');
+          if (!cur?.refreshToken) throw new Error('sin refresh');
+          const r = await axios.post(`${API}/auth/refresh`, { refreshToken: cur.refreshToken });
+          const ns = { ...cur, token: r.data.token, refreshToken: r.data.refreshToken };
+          localStorage.setItem('bantos_session', JSON.stringify(ns));
+          orig.headers = { ...(orig.headers || {}), Authorization: `Bearer ${ns.token}` };
+          return axios(orig);
+        } catch (_) {
+          localStorage.removeItem('bantos_session');
+          window.location.reload();
+        }
+      }
+      return Promise.reject(error);
     });
     return () => {
       axios.interceptors.request.eject(reqInterceptor);
@@ -8896,7 +9091,7 @@ const App = () => {
 
   const handleSaveProduct = async (productData) => {
     try {
-      const payload = { username: session.username, password: session.password, productData, tenantId: session.tenantId };
+      const payload = { username: session.username, productData, tenantId: session.tenantId };
       if (modalState.item) await axios.put(`${API}/backoffice/products/${modalState.item.upya_id}`, payload);
       else await axios.post(`${API}/backoffice/products`, payload);
       setModalState({ type: null, open: false, item: null });
@@ -8932,7 +9127,7 @@ const App = () => {
 
   const handleSaveCollection = async (collectionData) => {
     try {
-      const payload = { username: session.username, password: session.password, collectionData, tenantId: session.tenantId };
+      const payload = { username: session.username, collectionData, tenantId: session.tenantId };
       if (modalState.item) await axios.put(`${API}/backoffice/data-collections/${modalState.item.upya_id}`, payload);
       else await axios.post(`${API}/backoffice/data-collections`, payload);
       setModalState({ type: null, open: false, item: null });
@@ -9053,11 +9248,12 @@ const App = () => {
   };
 
   if (!session) return (
-    <div className="min-h-dvh bg-slate-50 flex items-center justify-center p-5 md:p-8">
+    <div className="relative min-h-dvh bg-slate-50 flex items-center justify-center p-5 md:p-8">
+      <div className="absolute top-5 right-5"><LangSwitch /></div>
       <div className="w-full max-w-[440px] bg-white rounded-[48px] p-10 shadow-2xl text-center">
         <div className="w-16 h-16 bg-blue-600 rounded-[22px] flex items-center justify-center text-white mx-auto mb-8 shadow-xl shadow-blue-600/40"><ShieldCheck size={32} /></div>
-        <h1 className="text-3xl font-black text-slate-900 tracking-tighter mb-2">Bantos</h1>
-        <p className="text-blue-600 font-black text-[11px] uppercase tracking-widest mb-8">Data Center</p>
+        <h1 className="text-3xl font-black text-slate-900 tracking-tighter mb-2">{t('Plataforma LMS')}</h1>
+        <p className="text-blue-600 font-black text-[12px] tracking-wide mb-8">{t('para Bantos LLC')}</p>
 
         {!isRegistering ? (
           <div className="space-y-4">
@@ -9070,31 +9266,31 @@ const App = () => {
             {/* PASO 1: Credenciales */}
             {loginStep === 'credentials' && (
               <>
-                <input id="u" type="text" placeholder="Usuario" className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl py-4 px-6 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all" />
+                <input id="u" type="text" placeholder={t('Usuario')} className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl py-4 px-6 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all" />
                 <div className="relative w-full">
                   <input 
                     id="p" 
                     type={showPassword ? "text" : "password"} 
-                    placeholder="Contraseña" 
+                    placeholder={t('Contraseña')} 
                     className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl py-4 pl-6 pr-14 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all" 
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
                     className="absolute right-5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1 transition-colors"
-                    title={showPassword ? "Ocultar contraseña" : "Mostrar contraseña"}
+                    title={showPassword ? t('Ocultar contraseña') : t('Mostrar contraseña')}
                   >
                     {showPassword ? <EyeOff size={20} /> : <Eye size={20} />}
                   </button>
                 </div>
-                <input id="tid" type="text" placeholder="Tenant ID (ej. c-romel)" className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl py-4 px-6 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all" />
+                <input id="tid" type="text" placeholder={t('Tenant ID (ej. c-romel)')} className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl py-4 px-6 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all" />
                 <button
                   disabled={loginLoading}
                   onClick={async () => {
                     const u = document.getElementById('u').value.trim();
                     const p = document.getElementById('p').value;
                     const tid = document.getElementById('tid').value.trim();
-                    if (!u || !p || !tid) { setLoginError('Usuario, Tenant ID y Contraseña son requeridos'); return; }
+                    if (!u || !p || !tid) { setLoginError(t('Usuario, Tenant ID y Contraseña son requeridos')); return; }
                     setLoginError('');
                     setLoginLoading(true);
                     try {
@@ -9109,19 +9305,19 @@ const App = () => {
                           setLoginStep('tenant-select');
                         } else {
                           // Usuario normal: sesión directa
-                          const s = { ...res.data.user, password: p };
+                          const s = { ...res.data.user, token: res.data.token, refreshToken: res.data.refreshToken };
                           localStorage.setItem('bantos_session', JSON.stringify(s));
                           setSession(s);
                         }
                       }
                     } catch (err) {
-                      setLoginError(err.response?.data?.message || 'Credenciales incorrectas o denegadas.');
+                      setLoginError(err.response?.data?.message || t('Credenciales incorrectas o denegadas.'));
                     } finally {
                       setLoginLoading(false);
                     }
                   }}
                   className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white py-5 rounded-2xl font-black uppercase tracking-widest text-xs shadow-xl shadow-blue-600/30 transition-all"
-                >{loginLoading ? 'Autenticando...' : 'Acceder'}</button>
+                >{loginLoading ? t('Autenticando...') : t('Acceder')}</button>
               </>
             )}
 
@@ -9130,14 +9326,14 @@ const App = () => {
             {loginStep === 'tenant-select' && (
               <>
                 <div className="bg-blue-50 border border-blue-100 rounded-2xl px-5 py-3 text-blue-700 text-xs font-bold text-left flex items-center gap-2 mb-2">
-                  <ShieldCheck size={14} /> SuperAdmin — Selecciona el tenant a gestionar
+                  <ShieldCheck size={14} /> {t('SuperAdmin — Selecciona el tenant a gestionar')}
                 </div>
                 <select
                   value={selectedTenantId}
                   onChange={e => setSelectedTenantId(e.target.value)}
                   className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl py-4 px-6 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all"
                 >
-                  <option value="">-- Selecciona un tenant --</option>
+                  <option value="">{t('-- Selecciona un tenant --')}</option>
                   {availableTenants.map(t => (
                     <option key={t.tenant_id} value={t.tenant_id}>
                       {t.company_name || t.tenant_id}
@@ -9157,7 +9353,7 @@ const App = () => {
                         tenantId: selectedTenantId
                       });
                       if (res.data.success) {
-                        const s = { ...res.data.user, password: loginCredentials.password };
+                        const s = { ...res.data.user, token: res.data.token, refreshToken: res.data.refreshToken };
                         localStorage.setItem('bantos_session', JSON.stringify(s));
                         setSession(s);
                       }
@@ -9168,25 +9364,25 @@ const App = () => {
                     }
                   }}
                   className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white py-5 rounded-2xl font-black uppercase tracking-widest text-xs shadow-xl shadow-blue-600/30 transition-all"
-                >{loginLoading ? 'Accediendo...' : 'Entrar al Tenant'}</button>
+                >{loginLoading ? t('Accediendo...') : t('Entrar al Tenant')}</button>
                 <button
                   onClick={() => { setLoginStep('credentials'); setLoginError(''); }}
                   className="w-full text-slate-400 font-bold text-xs py-2 hover:text-slate-600 transition-all"
-                >← Volver</button>
+                >{t('← Volver')}</button>
               </>
             )}
 
-            <p className="text-sm font-bold text-slate-400 mt-4">¿No tienes cuenta? <button onClick={() => setIsRegistering(true)} className="text-blue-600">Regístrate</button></p>
+            <p className="text-sm font-bold text-slate-400 mt-4">{t('¿No tienes cuenta?')} <button onClick={() => setIsRegistering(true)} className="text-blue-600">{t('Regístrate')}</button></p>
           </div>
         ) : (
           <div className="space-y-3">
-            <input id="reg_u" type="text" placeholder="Nombre de Usuario" className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3 px-5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all" />
-            <input id="reg_e" type="email" placeholder="Correo Electrónico" className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3 px-5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all" />
-            <input id="reg_p" type="password" placeholder="Contraseña" className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3 px-5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all" />
-            <input id="reg_cn" type="text" placeholder="Nombre de Contacto" className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3 px-5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all" />
-            <input id="reg_co" type="text" placeholder="Nombre de Empresa" className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3 px-5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all" />
-            <input id="reg_ph" type="text" placeholder="Teléfono" className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3 px-5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all" />
-            <input id="reg_tid" type="text" placeholder="Tenant ID (ej. c-romel)" className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3 px-5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all" />
+            <input id="reg_u" type="text" placeholder={t('Nombre de Usuario')} className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3 px-5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all" />
+            <input id="reg_e" type="email" placeholder={t('Correo Electrónico')} className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3 px-5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all" />
+            <input id="reg_p" type="password" placeholder={t('Contraseña')} className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3 px-5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all" />
+            <input id="reg_cn" type="text" placeholder={t('Nombre de Contacto')} className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3 px-5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all" />
+            <input id="reg_co" type="text" placeholder={t('Nombre de Empresa')} className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3 px-5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all" />
+            <input id="reg_ph" type="text" placeholder={t('Teléfono')} className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3 px-5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all" />
+            <input id="reg_tid" type="text" placeholder={t('Tenant ID (ej. c-romel)')} className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3 px-5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all" />
             <button onClick={async (e) => {
               const u = document.getElementById('reg_u').value;
               const e_mail = document.getElementById('reg_e').value;
@@ -9201,8 +9397,8 @@ const App = () => {
                 alert('Registro exitoso. Ahora puedes iniciar sesión.');
                 setIsRegistering(false);
               } catch (err) { alert('Error en el registro'); }
-            }} className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-4 rounded-xl font-black uppercase tracking-widest text-xs shadow-xl shadow-emerald-600/30 transition-all">Registrar</button>
-            <p className="text-sm font-bold text-slate-400 mt-2">¿Ya tienes cuenta? <button onClick={() => setIsRegistering(false)} className="text-blue-600">Inicia Sesión</button></p>
+            }} className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-4 rounded-xl font-black uppercase tracking-widest text-xs shadow-xl shadow-emerald-600/30 transition-all">{t('Registrar')}</button>
+            <p className="text-sm font-bold text-slate-400 mt-2">{t('¿Ya tienes cuenta?')} <button onClick={() => setIsRegistering(false)} className="text-blue-600">{t('Inicia Sesión')}</button></p>
           </div>
         )}
       </div>
@@ -9212,31 +9408,31 @@ const App = () => {
   const isAdmin = session?.role === 'admin' || session?.role === 'superadmin' || session?.tenant_id === 'Super Admin Global' || session?.tenantId === 'Super Admin Global';
 
   const navItems = [
-    { section: 'Operación', items: [
-      { id: 'manage-dashboard', label: 'Dashboard', icon: LayoutDashboard },
-      { id: 'setup', label: 'Setup', icon: Settings2, children: [
-        { id: 'setup-products', label: 'Productos', icon: Tag },
-        ...(isAdmin ? [{ id: 'setup-terms', label: 'Términos & Condiciones', icon: ShieldCheck }] : []),
-        ...(isAdmin ? [{ id: 'setup-org', label: 'Organización', icon: Building2 }] : []),
-        ...(isAdmin ? [{ id: 'setup-users', label: 'Usuarios', icon: Users }] : []),
-        ...(isAdmin ? [{ id: 'setup-transfers', label: 'Transferencias', icon: ArrowRightLeft }] : []),
+    { section: t('Operación'), items: [
+      { id: 'manage-dashboard', label: t('Dashboard'), icon: LayoutDashboard },
+      { id: 'setup', label: t('Setup'), icon: Settings2, children: [
+        { id: 'setup-products', label: t('Productos'), icon: Tag },
+        ...(isAdmin ? [{ id: 'setup-terms', label: t('Términos & Condiciones'), icon: ShieldCheck }] : []),
+        ...(isAdmin ? [{ id: 'setup-org', label: t('Organización'), icon: Building2 }] : []),
+        ...(isAdmin ? [{ id: 'setup-users', label: t('Usuarios'), icon: Users }] : []),
+        ...(isAdmin ? [{ id: 'setup-transfers', label: t('Transferencias'), icon: ArrowRightLeft }] : []),
       ]},
-      { id: 'records', label: 'Registro', icon: BookOpen, children: [
-        { id: 'record-actions', label: 'Ventas', icon: Zap },
-        { id: 'manage-clients', label: 'Clientes', icon: Users },
-        { id: 'manage-contracts', label: 'Contratos', icon: FileText },
-        { id: 'manage-payments', label: 'Pagos', icon: CreditCard },
+      { id: 'records', label: t('Registro'), icon: BookOpen, children: [
+        { id: 'record-actions', label: t('Ventas'), icon: Zap },
+        { id: 'manage-clients', label: t('Clientes'), icon: Users },
+        { id: 'manage-contracts', label: t('Contratos'), icon: FileText },
+        { id: 'manage-payments', label: t('Pagos'), icon: CreditCard },
       ]},
-      ...(isAdmin ? [{ id: 'trustonic-menu', label: 'Trustonic', icon: Smartphone, children: [
-        { id: 'manage-trustonic', label: 'Dispositivos', icon: Smartphone },
-        { id: 'manage-trustonic-logs', label: 'Movimientos', icon: Activity },
-      ]}] : []),
-      { id: 'manage-audit', label: 'Auditoría', icon: Clock },
+      { id: 'trustonic-menu', label: t('Trustonic'), icon: Smartphone, children: [
+        { id: 'manage-trustonic', label: t('Dispositivos'), icon: Smartphone },
+        { id: 'manage-trustonic-logs', label: t('Movimientos'), icon: Activity },
+      ]},
+      { id: 'manage-audit', label: t('Auditoría'), icon: Clock },
     ]},
-    ...(isAdmin ? [{ section: 'Estructura', items: [
-      { id: 'setup-messaging', label: 'Mensajería', icon: Mail },
-      { id: 'setup-config', label: 'Sistema', icon: Settings2 },
-      { id: 'setup-apikeys', label: 'Integraciones API', icon: KeyRound }
+    ...(isAdmin ? [{ section: t('Estructura'), items: [
+      { id: 'setup-messaging', label: t('Mensajería'), icon: Mail },
+      { id: 'setup-config', label: t('Sistema'), icon: Settings2 },
+      { id: 'setup-apikeys', label: t('Integraciones API'), icon: KeyRound }
     ]}] : []),
   ];
 
@@ -9266,7 +9462,7 @@ const App = () => {
         <div className="flex items-center gap-3 mb-10">
           {whitelabel?.whitelabel_logo ? (
             <div className="w-10 h-10 rounded-xl overflow-hidden bg-slate-50 flex items-center justify-center border border-slate-100 shadow-sm">
-              <img src={whitelabel.whitelabel_logo} alt="Logo" className="w-full h-full object-contain" />
+              <img src={whitelabel.whitelabel_logo} alt={t('Logo')} className="w-full h-full object-contain" />
             </div>
           ) : (
             <div className="w-10 h-10 bg-blue-600 rounded-xl flex items-center justify-center text-white shadow-lg shadow-blue-600/30">
@@ -9278,8 +9474,8 @@ const App = () => {
               <p className="font-black text-slate-900 text-base tracking-tight leading-tight truncate whitespace-normal break-words line-clamp-2">{whitelabel.whitelabel_name}</p>
             ) : (
               <>
-                <p className="font-black text-slate-900 text-base tracking-tight">Bantos</p>
-                <p className="text-blue-600 font-black text-[12px] uppercase tracking-widest">Data Center</p>
+                <p className="font-black text-slate-900 text-base tracking-tight leading-tight">{t('Plataforma LMS')}</p>
+                <p className="text-blue-600 font-black text-[11px] tracking-wide">{t('para Bantos LLC')}</p>
               </>
             )}
           </div>
@@ -9290,7 +9486,7 @@ const App = () => {
           <div className="mb-10 p-5 bg-slate-50 rounded-[28px] border border-slate-100/50">
             <div className="flex items-center gap-2 mb-3">
               <Building2 size={14} className="text-blue-600" />
-              <p className="text-[10px] font-black uppercase tracking-[0.15em] text-slate-400">Contexto Operativo</p>
+              <p className="text-[10px] font-black uppercase tracking-[0.15em] text-slate-400">{t('Contexto Operativo')}</p>
             </div>
             <select 
               className="w-full bg-white border-2 border-slate-100 rounded-2xl py-2.5 px-4 text-xs font-bold text-slate-700 outline-none focus:border-blue-600 transition-all cursor-pointer shadow-sm"
@@ -9316,8 +9512,8 @@ const App = () => {
                 }
               }}
             >
-              {session.role === 'admin' && <option value="">Global / Central</option>}
-              <optgroup label="Tiendas y Organizaciones">
+              {session.role === 'admin' && <option value="">{t('Global / Central')}</option>}
+              <optgroup label={t('Tiendas y Organizaciones')}>
                 {data.orgStructure.filter(o => o.type !== 'COUNTRY' && (session.role === 'admin' || String(o.id) === String(session?.scope?.orgId || session?.org_id) || String(o.id) === String(session?.storeId || session?.store_id))).map(o => (
                   <option key={`org_${o.id}`} value={`org_${o.id}`}>
                     {o.type === 'BRANCH' ? '🏢 ' : '🛒 '} {o.name}
@@ -9330,7 +9526,7 @@ const App = () => {
                 const uniqueUsers = [...new Map(data.users.filter(u => u.global_role !== 'admin' && u.global_role !== 'superadmin' && (session.role === 'admin' || (u.org_id && String(u.org_id) === String(sOrgId)) || (u.store_id && String(u.store_id) === String(sStoreId)) || (u.store_id && String(u.store_id) === String(sOrgId)))).map(u => [u.id, u])).values()];
                 if (uniqueUsers.length === 0) return null;
                 return (
-                  <optgroup label="Agentes / Usuarios">
+                  <optgroup label={t('Agentes / Usuarios')}>
                     {uniqueUsers.map(u => (
                       <option key={`user_${u.id}`} value={`user_${u.id}`}>
                         👤 {u.contact_name || u.username} ({u.global_role})
@@ -9343,7 +9539,7 @@ const App = () => {
             {activeScope && (
               <div className="mt-3 flex items-center gap-2 px-1">
                 <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></div>
-                <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Filtrado por: {activeScope.orgType}</p>
+                <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">{t('Filtrado por:')} {activeScope.orgType}</p>
               </div>
             )}
           </div>
@@ -9366,7 +9562,7 @@ const App = () => {
           <div className="pt-4 border-t border-slate-50">
             <button onClick={() => { localStorage.removeItem('bantos_session'); window.location.reload(); }} className="w-full flex items-center gap-3 px-4 py-3 text-slate-400 font-bold text-base hover:text-red-500 hover:bg-red-100/50 hover:text-red-600 rounded-xl transition-all group">
               <LogOut size={20} className="group-hover:translate-x-1 transition-transform" /> 
-              Salir
+              {t('Salir')}
             </button>
           </div>
         </nav>
@@ -9377,13 +9573,16 @@ const App = () => {
           <button className="md:hidden p-2 -ml-2 text-slate-600 rounded-lg hover:bg-slate-100" onClick={() => setIsMobileMenuOpen(true)}>
             <Menu size={24} />
           </button>
+          <div className="flex items-center gap-4">
+          <LangSwitch />
           <div className="bg-blue-50 px-6 py-3 rounded-2xl border border-blue-100 flex items-center gap-3">
             <ShieldCheck size={20} className="text-blue-600" />
             <div>
-              <p className="text-[10px] font-black text-blue-400 uppercase tracking-widest leading-none mb-1">Usuario Activo</p>
+              <p className="text-[10px] font-black text-blue-400 uppercase tracking-widest leading-none mb-1">{t('Usuario Activo')}</p>
               <p className="text-xs font-black text-slate-800 leading-tight">{session?.contact_name || session?.username || session?.email || '—'}</p>
-              <p className="text-xs font-black text-blue-700 leading-tight">Tenant: {session?.tenantId || session?.tenant_id || '—'}</p>
+              <p className="text-xs font-black text-blue-700 leading-tight">{t('Tenant:')} {session?.tenantId || session?.tenant_id || '—'}</p>
             </div>
+          </div>
           </div>
         </header>
         <div className="flex-1 overflow-y-auto px-12 pb-12 pt-8">
@@ -9466,7 +9665,7 @@ const App = () => {
             
             {/* Navigational state for Actions Form vs List */}
             {view === 'record-actions' && !actionFormState.open && (
-              <ActionsView incompleteActions={incompleteActions} session={session} onNavigate={(actionType, prefillData = null) => setActionFormState({ open: true, actionType, prefillData })} />
+              <ActionsView incompleteActions={incompleteActions} session={session} onRefresh={refreshData} onNavigate={(actionType, prefillData = null) => setActionFormState({ open: true, actionType, prefillData })} />
             )}
               {view === 'record-actions' && actionFormState.open && (
                 <ActionFormView 
@@ -9517,7 +9716,7 @@ const App = () => {
             {/* Fallbacks */}
             {['setup-templates', 'record-todos', 'record-comms'].includes(view) && (
               <PlaceholderView 
-                title={navItems.flatMap(n => n.items).flatMap(i => [i, ...(i.children || [])]).find(x => x.id === view)?.label || 'Módulo'} 
+                title={navItems.flatMap(n => n.items).flatMap(i => [i, ...(i.children || [])]).find(x => x.id === view)?.label || t('Módulo')} 
                 subtitle="Funcionalidad programada para la siguiente fase" 
               />
             )}
@@ -9525,7 +9724,7 @@ const App = () => {
         </AnimatePresence>
         </div>
 
-        <ProductModal isOpen={modalState.open && modalState.type === 'product'} onClose={() => setModalState({ type: null, open: false, item: null })} onSave={handleSaveProduct} product={modalState.item} inventory={data.inventory} products={data.products} users={data.users} structure={data.orgStructure} onAddInventory={handleAddInventory} onEditInventory={handleEditInventory} refreshData={refreshData} session={session} activeScope={activeScope} />
+        <ProductModal isOpen={modalState.open && modalState.type === 'product'} onClose={() => setModalState({ type: null, open: false, item: null })} onSave={handleSaveProduct} product={modalState.item} inventory={data.inventory} products={data.products} users={data.users} structure={data.orgStructure} onAddInventory={handleAddInventory} onEditInventory={handleEditInventory} refreshData={refreshData} session={session} activeScope={activeScope} trustonicDevices={data.trustonic?.devices || []} />
         <TermModal isOpen={modalState.open && modalState.type === 'term'} onClose={() => setModalState({ type: null, open: false, item: null })} onSave={handleSaveTerm} term={modalState.item} globalSettings={globalSettings} tenantId={session?.tenantId || session?.tenant_id} />
         <DataCollectionModal isOpen={modalState.open && modalState.type === 'collection'} onClose={() => setModalState({ type: null, open: false, item: null })} onSave={handleSaveCollection} collection={modalState.item} />
         <ActionModal isOpen={modalState.open && modalState.type === 'action'} onClose={() => setModalState({ type: null, open: false, item: null })} onSave={handleSaveAction} action={modalState.item} />

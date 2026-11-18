@@ -191,7 +191,7 @@ export function generateContractHTML(data) {
 export function generateVoucherHTML(data) {
   const { 
     clientName, clientNumber, amount, method, status, 
-    paymentDate, contractNumber, transactionId, tenantName
+    paymentDate, contractNumber, transactionId, tenantName, paymentNumber
   } = data;
 
   const formattedDate = paymentDate ? new Date(paymentDate).toLocaleDateString('es-MX', { 
@@ -336,6 +336,11 @@ export function generateVoucherHTML(data) {
             <div class="value">${method}</div>
         </div>
     </div>
+
+    ${paymentNumber ? `<div style="margin-bottom: 20px;">
+        <div class="label">Número de Pago</div>
+        <div class="value">${paymentNumber}</div>
+    </div>` : ''}
 
     <div class="amount-box" style="border-color: ${statusColor}">
         <div class="amount-label" style="color: ${statusColor}">Monto Total Recibido</div>

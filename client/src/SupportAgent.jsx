@@ -3,6 +3,9 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { MessageSquare, X, Send, Bot, User, Sparkles, Trash2 } from 'lucide-react';
 import axios from 'axios';
 
+import i18n from './i18n';
+const t = (k, o) => i18n.t(k, o);
+
 const API = import.meta.env.VITE_API_URL || '/datacenter-api';
 
 const SupportAgent = () => {
@@ -83,15 +86,15 @@ const SupportAgent = () => {
                    </svg>
                 </div>
                 <div>
-                  <h3 className="text-[#E8F2FF] font-black text-sm uppercase tracking-widest">Bantos AI Support</h3>
+                  <h3 className="text-[#E8F2FF] font-black text-sm uppercase tracking-widest">{t('Bantos AI Support')}</h3>
                   <div className="flex items-center gap-2">
                     <div className="w-2 h-2 bg-[#3BEBA0] rounded-full animate-pulse" />
-                    <span className="text-[#6B9ACC] text-[10px] font-bold uppercase tracking-widest">En línea · Powered by AI</span>
+                    <span className="text-[#6B9ACC] text-[10px] font-bold uppercase tracking-widest">{t('En línea · Powered by AI')}</span>
                   </div>
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <button onClick={handleClear} className="p-2 text-[#4A6A8A] hover:text-red-400 transition-all" title="Borrar historial">
+                <button onClick={handleClear} className="p-2 text-[#4A6A8A] hover:text-red-400 transition-all" title={t('Borrar historial')}>
                   <Trash2 size={18} />
                 </button>
                 <button onClick={() => setIsOpen(false)} className="p-2 text-[#4A6A8A] hover:text-white transition-all">
@@ -132,7 +135,7 @@ const SupportAgent = () => {
                   value={input}
                   onChange={e => setInput(e.target.value)}
                   onKeyPress={e => e.key === 'Enter' && handleSend()}
-                  placeholder="Escribe tu duda técnica..."
+                  placeholder={t('Escribe tu duda técnica...')}
                   className="w-full bg-[#0D1829] border border-[#1E3A5F] rounded-2xl py-4 pl-5 pr-14 text-[#E8F2FF] placeholder-[#4A6A8A] focus:outline-none focus:border-[#1A6DCC] transition-all"
                 />
                 <button 
@@ -143,7 +146,7 @@ const SupportAgent = () => {
                   <Send size={18} />
                 </button>
               </div>
-              <p className="text-[10px] text-center text-[#4A6A8A] mt-4 font-bold uppercase tracking-widest">Responde instantáneamente sobre la plataforma</p>
+              <p className="text-[10px] text-center text-[#4A6A8A] mt-4 font-bold uppercase tracking-widest">{t('Responde instantáneamente sobre la plataforma')}</p>
             </div>
           </motion.div>
         )}

@@ -5,12 +5,18 @@ import dotenv from 'dotenv';
 import axios from 'axios';
 import UpyaManageClient from '../modules/upya-api-client/src/index.js';
 import pool from './config/db.js';
+import { buildOrgModule } from './modules/org/index.js';
+import { buildTenantsModule } from './modules/tenants/index.js';
+import { buildUsersModule } from './modules/users/index.js';
+import { buildDataCollectionsModule } from './modules/dataCollections/index.js';
+import { buildTenantSettingsModule } from './modules/tenantSettings/index.js';
+import { buildMessageTemplatesModule } from './modules/messageTemplates/index.js';
 import { scrapeTrustonic } from './services/trustonic.js';
 import * as trustonicApi from './services/trustonicApi.js';
 import { getTenantTrustonicKey, verifyTrustonicKey, saveTenantTrustonicKey, deleteTenantTrustonicKey } from './services/trustonicKeys.js';
 import { validateContractImei } from './services/contractImei.js';
 import { PAID_STATUS_SQL, PAID_STATUSES, recalcContractPaidValue } from './services/paymentStatus.js';
-import { computeNextPayment, applyPlanToContract, refreshContractNextPayment, toDateOnly } from './services/nextPayment.js';
+import { computeNextPayment, applyPlanToContract, refreshContractNextPayment, toDateOnly, normalizePlanName } from './services/nextPayment.js';
 import dynamicore from './services/dynamicore.js';
 import { getResponseCodeName } from './utils/responseCodes.js';
 import { createRequire } from 'module';
@@ -19,6 +25,7 @@ import fs from 'fs';
 import bcrypt from 'bcryptjs';
 import puppeteer from 'puppeteer';
 import { generateContractHTML, generateVoucherHTML } from './pdf-template.js';
+import { paymentNumberLabel } from './services/paymentNumber.js';
 import helmet from 'helmet';
 import { rateLimit } from 'express-rate-limit';
 import jwt from 'jsonwebtoken';
@@ -26,6 +33,8 @@ import swaggerUi from 'swagger-ui-express';
 import swaggerJsdoc from 'swagger-jsdoc';
 import crypto from 'crypto';
 import apiV1Router from './routes/apiV1.js';
+import { issueTokens, verifyToken } from './auth/tokens.js';
+import { authenticate } from './auth/middleware.js';
 
 const require = createRequire(import.meta.url);
 const PizZip = require('pizzip');
@@ -120,7 +129,7 @@ dotenv.config();
 
 
 const app = express();
-const PORT = 4000;
+const PORT = Number(process.env.PORT) || 4000;
 
 // ── Seguridad: Helmet ─────────────────────────────────────────────────────────
 // Agrega cabeceras HTTP de seguridad al API (segunda línea de defensa tras Nginx)
@@ -210,6 +219,8 @@ function sanitizeAuditBody(body) {
   return out;
 }
 
+app.use('/api', authenticate);
+
 app.use('/api', (req, res, next) => {
   if (!AUDIT_VERB[req.method]) return next();
   if (req.path.startsWith('/v1/')) return next(); // API pública tiene su propio registro
@@ -289,10 +300,11 @@ app.post('/api/backoffice/send-document', async (req, res) => {
       );
       if (payments.length === 0) throw new Error('Pago no encontrado');
       const p = payments[0];
+      const payNumber = await paymentNumberLabel(pool, tenantId, p);
       const html = generateVoucherHTML({
         clientName: p.client_name || '---', clientNumber: p.client_number || '---',
         amount: p.amount, method: p.method, status: p.status, paymentDate: p.payment_date,
-        contractNumber: p.contract_id, transactionId: p.transaction_id || `P-${p.id}`, tenantName: 'Bantos'
+        contractNumber: p.contract_id, transactionId: p.transaction_id || `P-${p.id}`, tenantName: 'Bantos', paymentNumber: payNumber
       });
       await page.setContent(html);
       pdfBuffer = await page.pdf({ format: 'A4', printBackground: true });
@@ -910,6 +922,13 @@ async function getScopeFilter(tenantId, userId, role, scopeOrgId, scopeRole, tab
     return { filter: '1=1', params: [] };
   }
 
+  // Inventario para vendedor/agente: lo asignado a él y el stock sin asignar (de su tienda si la tiene)
+  if ((role === 'seller' || role === 'agent') && (tableAlias === 'i' || tableAlias === 'inventory')) {
+    const mine = `(${tableAlias}.assigned_to_user_id IS NULL OR ${tableAlias}.assigned_to_user_id = ?)`;
+    if (storeId) return { filter: `(${tableAlias}.store_id = ? OR ${tableAlias}.assigned_to_user_id = ?) AND ${mine}`, params: [storeId, userId, userId] };
+    return { filter: mine, params: [userId] };
+  }
+
   // Multi-Store Logic
   if (role === 'manager' && storeId) {
     return { filter: `(${tableAlias}.store_id = ? OR ${tableAlias}.store_id IS NULL)`, params: [storeId] };
@@ -988,57 +1007,7 @@ app.get('/api/backoffice/summary', async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.get('/api/backoffice/settings', async (req, res) => {
-  const { tenantId } = req.query;
-  if (!tenantId) return res.status(400).json({ error: 'tenantId is required' });
-  try {
-    const [rows] = await pool.query('SELECT whitelabel_name, whitelabel_logo, smtp_host, smtp_port, smtp_user, smtp_secure, upfront_type, interest_type FROM tenant_settings WHERE tenant_id = ?', [tenantId]);
-    if (rows.length > 0) {
-      res.json(rows[0]);
-    } else {
-      res.json({});
-    }
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-app.post('/api/backoffice/settings', async (req, res) => {
-  console.log('>>> Request: POST /api/backoffice/settings', req.body ? 'has body' : 'no body');
-  try {
-    const { tenantId, whitelabel_name, whitelabel_logo, smtp_host, smtp_port, smtp_user, smtp_pass, smtp_secure, upfront_type, interest_type } = req.body || {};
-    if (!tenantId) return res.status(400).json({ error: 'tenantId is required' });
-    const [existing] = await pool.query('SELECT tenant_id FROM tenant_settings WHERE tenant_id = ?', [tenantId]);
-    if (existing.length > 0) {
-      const updates = [];
-      const values = [];
-      if (whitelabel_name !== undefined) { updates.push('whitelabel_name = ?'); values.push(whitelabel_name); }
-      if (whitelabel_logo !== undefined) { updates.push('whitelabel_logo = ?'); values.push(whitelabel_logo); }
-      if (smtp_host !== undefined) { updates.push('smtp_host = ?'); values.push(smtp_host); }
-      if (smtp_port !== undefined) { updates.push('smtp_port = ?'); values.push(smtp_port); }
-      if (smtp_user !== undefined) { updates.push('smtp_user = ?'); values.push(smtp_user); }
-      if (smtp_pass !== undefined) { updates.push('smtp_pass = ?'); values.push(smtp_pass); }
-      if (smtp_secure !== undefined) { updates.push('smtp_secure = ?'); values.push(smtp_secure); }
-      if (upfront_type !== undefined) { updates.push('upfront_type = ?'); values.push(upfront_type); }
-      if (interest_type !== undefined) { updates.push('interest_type = ?'); values.push(interest_type); }
-      
-      if (updates.length > 0) {
-        values.push(tenantId);
-        await pool.query(`UPDATE tenant_settings SET ${updates.join(', ')} WHERE tenant_id = ?`, values);
-      }
-    } else {
-      await pool.query(
-        'INSERT INTO tenant_settings (tenant_id, whitelabel_name, whitelabel_logo, smtp_host, smtp_port, smtp_user, smtp_pass, smtp_secure, upfront_type, interest_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        [tenantId, whitelabel_name || null, whitelabel_logo || null, smtp_host || null, smtp_port || null, smtp_user || null, smtp_pass || null, smtp_secure !== undefined ? smtp_secure : true, upfront_type || 'Monto', interest_type || 'Porciento']
-      );
-    }
-    res.json({ success: true });
-  } catch (e) {
-    console.error('Settings POST Error:', e);
-    res.status(500).json({ error: e.message });
-  }
-});
-
+// Rutas de claves Trustonic (/settings/trustonic*) se declaran más abajo y deben ir antes del router genérico.
 // --- API key de Trustonic por tenant (Sistema > Integración Trustonic) ---
 // Pueden gestionarla: el admin del propio tenant o un usuario global (admin/superadmin con tenant_id NULL).
 async function requireTenantKeyManager(req, res, tenantId) {
@@ -1055,6 +1024,24 @@ async function requireTenantKeyManager(req, res, tenantId) {
   }
   return actor;
 }
+
+// --- Enrolamiento en Trustonic (solo admin; usa la API key del tenant) ---
+app.post('/api/backoffice/trustonic/enroll', async (req, res) => {
+  try {
+    const { tenantId, devices } = req.body || {};
+    const actor = await requireTenantKeyManager(req, res, tenantId); if (!actor) return;
+    const out = await trustonicApi.enrollDevices(pool, tenantId, devices, actor);
+    res.json(out);
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+app.get('/api/backoffice/trustonic/enroll/:uploadId', async (req, res) => {
+  try {
+    const { tenantId } = req.query;
+    const actor = await requireTenantKeyManager(req, res, tenantId); if (!actor) return;
+    res.json(await trustonicApi.enrollStatus(pool, tenantId, req.params.uploadId));
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
 
 app.get('/api/backoffice/settings/trustonic', async (req, res) => {
   try {
@@ -1110,6 +1097,8 @@ app.delete('/api/backoffice/settings/trustonic', async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+app.use('/api/backoffice/settings', buildTenantSettingsModule({ pool }));
+
 app.get('/api/backoffice/payment-plans', async (req, res) => {
   const { tenantId } = req.query;
   try {
@@ -1152,251 +1141,17 @@ app.delete('/api/backoffice/payment-plans/:id', async (req, res) => {
 });
 
 
-app.get('/api/backoffice/org-structure', async (req, res) => {
-  const { tenantId } = req.query;
-  try {
-    const [rows] = await pool.query('SELECT * FROM org_structure WHERE tenant_id = ? ORDER BY type ASC, name ASC', [tenantId]);
-    res.json(rows);
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.post('/api/backoffice/org-structure', async (req, res) => {
-  const { name, type, parent_id, administrator, upya_id, tenantId, user_id, is_central_store } = req.body;
-  const connection = await pool.getConnection();
-  try {
-    await connection.beginTransaction();
-    const newUpyaId = upya_id || `local-${Date.now()}`;
-    const isCentral = is_central_store === true || is_central_store === 1 || is_central_store === 'true' ? 1 : 0;
-    if (isCentral) {
-      await connection.query('UPDATE org_structure SET is_central_store = 0 WHERE tenant_id = ?', [tenantId]);
-    }
-    const [result] = await connection.query(
-      'INSERT INTO org_structure (upya_id, tenant_id, name, type, parent_id, administrator, user_id, is_central_store) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      [newUpyaId, tenantId, name, type, parent_id || null, administrator, user_id || null, isCentral]
-    );
-    const newOrgId = result.insertId;
-    if (user_id) {
-      await connection.query('UPDATE users SET store_id = ? WHERE id = ? AND tenant_id = ?', [newOrgId, user_id, tenantId]);
-    }
-    await connection.commit();
-    res.json({ id: newOrgId, upya_id: newUpyaId });
-  } catch (e) { 
-    await connection.rollback();
-    res.status(500).json({ error: e.message }); 
-  } finally {
-    connection.release();
-  }
-});
-
-app.put('/api/backoffice/org-structure/:id', async (req, res) => {
-  const { name, type, parent_id, administrator, tenantId, user_id, is_central_store } = req.body;
-  const connection = await pool.getConnection();
-  try {
-    await connection.beginTransaction();
-    const isCentral = is_central_store === true || is_central_store === 1 || is_central_store === 'true' ? 1 : 0;
-    if (isCentral) {
-      await connection.query('UPDATE org_structure SET is_central_store = 0 WHERE tenant_id = ?', [tenantId]);
-    }
-    await connection.query(
-      'UPDATE org_structure SET name=?, type=?, parent_id=?, administrator=?, user_id=?, is_central_store=? WHERE id=? AND tenant_id=?',
-      [name, type, parent_id || null, administrator, user_id || null, isCentral, req.params.id, tenantId]
-    );
-    if (user_id) {
-      await connection.query('UPDATE users SET store_id = ? WHERE id = ? AND tenant_id = ?', [req.params.id, user_id, tenantId]);
-    }
-    await connection.commit();
-    res.json({ success: true });
-  } catch (e) { 
-    await connection.rollback();
-    res.status(500).json({ error: e.message }); 
-  } finally {
-    connection.release();
-  }
-});
-
-app.delete('/api/backoffice/org-structure/:id', async (req, res) => {
-  const { tenantId } = req.query;
-  try {
-    // Primero, actualizar los hijos para que no queden huérfanos con un parent_id inválido
-    await pool.query('UPDATE org_structure SET parent_id = NULL WHERE parent_id = ? AND tenant_id = ?', [req.params.id, tenantId]);
-    await pool.query('DELETE FROM org_structure WHERE id = ? AND tenant_id = ?', [req.params.id, tenantId]);
-    res.json({ success: true });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
+// Módulo con arquitectura por capas (ver src/modules/org)
+app.use('/api/backoffice/org-structure', buildOrgModule({ pool }));
 
 
 // --- USER MANAGEMENT (CRUD) ---
 // ── MESSAGE TEMPLATES ───────────────────────────────────────────────────────
-app.get('/api/backoffice/message-templates', async (req, res) => {
-  const { tenantId, module } = req.query;
-  try {
-    let query = 'SELECT * FROM message_templates WHERE tenant_id = ?';
-    const params = [tenantId];
-    if (module && module !== 'Todos') {
-      query += ' AND module = ?';
-      params.push(module);
-    }
-    query += ' ORDER BY created_at DESC';
-    const [rows] = await pool.query(query, params);
-    res.json(rows);
-  } catch (err) {
-    console.error('[message-templates GET]', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/backoffice/message-templates', async (req, res) => {
-  const { tenantId, module, message_type, message_text, logo_base64 } = req.body;
-  try {
-    const [result] = await pool.query(
-      'INSERT INTO message_templates (tenant_id, module, message_type, message_text, logo_base64) VALUES (?, ?, ?, ?, ?)',
-      [tenantId, module, message_type, message_text, logo_base64 || null]
-    );
-    const [rows] = await pool.query('SELECT * FROM message_templates WHERE id = ?', [result.insertId]);
-    res.status(201).json(rows[0]);
-  } catch (err) {
-    console.error('[message-templates POST]', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.put('/api/backoffice/message-templates/:id', async (req, res) => {
-  const { id } = req.params;
-  const { module, message_type, message_text, logo_base64 } = req.body;
-  try {
-    await pool.query(
-      'UPDATE message_templates SET module = ?, message_type = ?, message_text = ?, logo_base64 = ? WHERE id = ?',
-      [module, message_type, message_text, logo_base64 || null, id]
-    );
-    const [rows] = await pool.query('SELECT * FROM message_templates WHERE id = ?', [id]);
-    res.json(rows[0]);
-  } catch (err) {
-    console.error('[message-templates PUT]', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.delete('/api/backoffice/message-templates/:id', async (req, res) => {
-  const { id } = req.params;
-  try {
-    await pool.query('DELETE FROM message_templates WHERE id = ?', [id]);
-    res.json({ success: true });
-  } catch (err) {
-    console.error('[message-templates DELETE]', err);
-    res.status(500).json({ error: err.message });
-  }
-});
+app.use('/api/backoffice/message-templates', buildMessageTemplatesModule({ pool }));
 
 // ── USERS ────────────────────────────────────────────────────────────────────
-app.get('/api/backoffice/users', async (req, res) => {
-
-  const { tenantId, storeId, role, userId } = req.query;
-  try {
-    let query = `SELECT u.id, u.username, COALESCE(u.contact_name, u.username) as contact_name, u.email, u.role as global_role, u.store_id, 
-              s.org_id, s.role as scope_role, o.name as org_name
-       FROM users u 
-       LEFT JOIN user_scopes s ON u.id = s.user_id 
-       LEFT JOIN org_structure o ON s.org_id = o.id
-       WHERE u.tenant_id = ?`;
-    let params = [tenantId];
-
-    if (role === 'seller' || role === 'agent') {
-      query += ' AND u.id = ?';
-      params.push(userId);
-    }
-
-    query += ' ORDER BY COALESCE(u.contact_name, u.username) ASC';
-    const [rows] = await pool.query(query, params);
-    res.json(rows);
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.post('/api/backoffice/users', async (req, res) => {
-  const { username, contact_name, email, password, org_id, scope_role, tenantId } = req.body;
-  if (!username || !username.trim()) {
-    return res.status(400).json({ error: 'El nombre de usuario es requerido.' });
-  }
-
-  try {
-    const cleanUsername = username.trim();
-    // Verificar si el usuario ya existe previamente
-    const [existing] = await pool.query('SELECT id FROM users WHERE username = ?', [cleanUsername]);
-    if (existing.length > 0) {
-      return res.status(400).json({ error: `El usuario "${cleanUsername}" ya existe en el sistema. Por favor elige otro nombre de usuario.` });
-    }
-
-    const pwdHash = password ? await bcrypt.hash(password, 10) : null;
-    const upyaId = `local-${Date.now()}`;
-    const [uRes] = await pool.query(
-      'INSERT INTO users (upya_id, tenant_id, username, password, contact_name, email, role) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [upyaId, tenantId, cleanUsername, pwdHash, contact_name || null, email || null, 'agent']
-    );
-    
-    if (org_id) {
-      await pool.query(
-        'INSERT INTO user_scopes (user_id, org_id, role, tenant_id) VALUES (?, ?, ?, ?)',
-        [uRes.insertId, org_id, (scope_role || 'STAFF').toLowerCase(), tenantId]
-      );
-    }
-    res.json({ success: true, id: uRes.insertId });
-  } catch (e) {
-    if (e.code === 'ER_DUP_ENTRY') {
-      return res.status(400).json({ error: `El usuario "${username}" ya está registrado.` });
-    }
-    res.status(500).json({ error: e.message });
-  }
-});
-
-app.put('/api/backoffice/users/:id', async (req, res) => {
-  const { username, contact_name, email, password, org_id, scope_role, tenantId } = req.body;
-  const userId = req.params.id;
-  try {
-    // Update main user
-    if (password) {
-      const pwdHash = await bcrypt.hash(password, 10);
-      await pool.query(
-        'UPDATE users SET contact_name=?, email=?, password=?, tenant_id=COALESCE(tenant_id, ?) WHERE id=? AND (tenant_id=? OR tenant_id IS NULL)',
-        [contact_name, email, pwdHash, tenantId, userId, tenantId]
-      );
-    } else {
-      await pool.query(
-        'UPDATE users SET contact_name=?, email=?, tenant_id=COALESCE(tenant_id, ?) WHERE id=? AND (tenant_id=? OR tenant_id IS NULL)',
-        [contact_name, email, tenantId, userId, tenantId]
-      );
-    }
-    
-    // Update or clear scope
-    await pool.query('DELETE FROM user_scopes WHERE user_id = ?', [userId]);
-    if (org_id) {
-      await pool.query(
-        'INSERT INTO user_scopes (user_id, org_id, role, tenant_id) VALUES (?, ?, ?, ?)',
-        [userId, org_id, (scope_role || 'STAFF').toLowerCase(), tenantId]
-      );
-    }
-    res.json({ success: true });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.delete('/api/backoffice/users/:id', async (req, res) => {
-  const { tenantId } = req.query;
-  const uid = req.params.id;
-  try {
-    const [owned] = await pool.query('SELECT id FROM users WHERE id = ? AND tenant_id = ?', [uid, tenantId]);
-    if (!owned.length) return res.status(404).json({ error: 'Usuario no encontrado.' });
-
-    const [[{ n }]] = await pool.query('SELECT COUNT(*) AS n FROM inventory_transfers WHERE user_id = ?', [uid]);
-    if (n > 0) {
-      return res.status(409).json({ error: `No se puede eliminar: el usuario tiene ${n} transferencia(s) de inventario registradas.` });
-    }
-
-    // Conservar historial de auditoría, solo se desvincula el usuario
-    await pool.query('UPDATE operation_logs SET user_id = NULL WHERE user_id = ?', [uid]);
-    await pool.query('UPDATE inventory_transfers SET reverted_by = NULL WHERE reverted_by = ?', [uid]);
-    await pool.query('DELETE FROM user_scopes WHERE user_id = ?', [uid]);
-    await pool.query('DELETE FROM users WHERE id = ? AND tenant_id = ?', [uid, tenantId]);
-    res.json({ success: true });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
+// Usuarios: módulo por capas; el hash de contraseñas se inyecta como puerto.
+app.use('/api/backoffice/users', buildUsersModule({ pool, hasher: { hash: (p) => bcrypt.hash(p, 10) } }));
 
 app.get('/api/backoffice/actions', async (req, res) => {
   const { tenantId } = req.query;
@@ -1457,17 +1212,8 @@ app.delete('/api/backoffice/drafts/:id', async (req, res) => {
 });
 
 // Endpoint público para que el login muestre el selector de tenants (sin datos sensibles)
-app.get('/api/backoffice/tenant-list', async (req, res) => {
-  try {
-    const [rows] = await pool.query(
-      'SELECT tenant_id, company_name FROM tenants WHERE status = ? ORDER BY company_name ASC',
-      ['active']
-    );
-    res.json(rows);
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
+const tenantsModule = buildTenantsModule({ pool });
+app.use('/api/backoffice/tenant-list', tenantsModule.publicRouter);
 
 app.post('/api/backoffice/auth', /* authLimiter — desactivado en QA */ async (req, res) => {
   const { username, password, tenantId } = req.body;
@@ -1508,17 +1254,14 @@ app.post('/api/backoffice/auth', /* authLimiter — desactivado en QA */ async (
                 [user.id, tenantId, 'SUPERADMIN_LOGIN', user.username, JSON.stringify({ summary: `Inicio de sesión de SuperAdmin "${user.username}" en el tenant ${tenantId}`, ip: req.ip || null }), 'SUCCESS']);
             } catch(e) { console.error('Error logging superadmin login:', e.message); }
 
-            return res.json({
-              success: true,
-              message: 'Autenticado como SuperAdmin',
-              user: {
-                id: user.id,
-                username: user.username,
-                tenantId: tenantId, // El tenant elegido
-                role: 'superadmin',
-                scope: { orgId: null, orgName: null, orgType: null, role: null }
-              }
-            });
+            const saUser = {
+              id: user.id,
+              username: user.username,
+              tenantId: tenantId, // El tenant elegido
+              role: 'superadmin',
+              scope: { orgId: null, orgName: null, orgType: null, role: null }
+            };
+            return res.json({ success: true, message: 'Autenticado como SuperAdmin', user: saUser, ...issueTokens(saUser) });
           }
 
           // Usuario normal: debe coincidir exactamente su tenant_id
@@ -1531,23 +1274,20 @@ app.post('/api/backoffice/auth', /* authLimiter — desactivado en QA */ async (
               [user.id, user.tenant_id, 'USER_LOGIN', user.username, JSON.stringify({ summary: `Inicio de sesión de "${user.username}"${user.org_name ? ` (${user.org_name})` : ''}`, ip: req.ip || null }), 'SUCCESS']);
           } catch(e) { console.error('Error logging login:', e.message); }
 
-          return res.json({
-            success: true,
-            message: 'Autenticado localmente',
-            user: {
-              id: user.id,
-              username: user.username,
-              tenantId: user.tenant_id,
-              role: user.role,
-              storeId: user.store_id,
-              scope: user.org_id ? {
-                orgId: user.org_id,
-                orgName: user.org_name,
-                orgType: user.org_type,
-                role: user.scope_role || 'STAFF'
-              } : null
-            }
-          });
+          const localUser = {
+            id: user.id,
+            username: user.username,
+            tenantId: user.tenant_id,
+            role: user.role,
+            storeId: user.store_id,
+            scope: user.org_id ? {
+              orgId: user.org_id,
+              orgName: user.org_name,
+              orgType: user.org_type,
+              role: user.scope_role || 'STAFF'
+            } : null
+          };
+          return res.json({ success: true, message: 'Autenticado localmente', user: localUser, ...issueTokens(localUser) });
         }
       }
     }
@@ -1577,11 +1317,8 @@ app.post('/api/backoffice/auth', /* authLimiter — desactivado en QA */ async (
           return res.status(403).json({ success: false, message: 'No tienes acceso a este tenant.' });
         }
 
-        return res.json({
-          success: true,
-          message: 'Autenticado vía Upya',
-          user: { username, tenantId, role: 'admin' }
-        });
+        const upyaUser = { username, tenantId, role: 'admin' };
+        return res.json({ success: true, message: 'Autenticado vía Upya', user: upyaUser, ...issueTokens(upyaUser) });
       }
     } catch (upyaErr) {
       console.error('Upya Auth failed:', upyaErr.response?.data || upyaErr.message);
@@ -1596,6 +1333,22 @@ app.post('/api/backoffice/auth', /* authLimiter — desactivado en QA */ async (
     console.error('Server Auth error:', err.message);
     return res.status(500).json({ success: false, message: 'Error interno del servidor durante la autenticación.' });
   }
+});
+
+// Renueva el access token: revalida que el usuario siga activo en la base de datos
+app.post('/api/auth/refresh', async (req, res) => {
+  try {
+    const { refreshToken } = req.body || {};
+    if (!refreshToken) return res.status(400).json({ error: 'refreshToken requerido' });
+    let p;
+    try { p = verifyToken(refreshToken, 'refresh'); } catch { return res.status(401).json({ error: 'Sesión vencida', code: 'TOKEN_EXPIRED' }); }
+    if (p.userId != null) {
+      const [u] = await pool.query('SELECT status FROM users WHERE id = ? LIMIT 1', [p.userId]);
+      if (!u.length || (u[0].status && String(u[0].status).toLowerCase() !== 'active')) return res.status(401).json({ error: 'Usuario inactivo', code: 'TOKEN_INVALID' });
+    }
+    const user = { id: p.userId ?? p.sub, username: p.username, role: p.role, tenantId: p.tenantId, storeId: p.storeId, scope: p.scopeRole ? { role: p.scopeRole, orgId: p.orgId } : null };
+    res.json({ success: true, ...issueTokens(user) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.post('/api/auth/register', async (req, res) => {
@@ -1634,14 +1387,6 @@ app.put('/api/backoffice/actions/:id', async (req, res) => {
       [type, status, assigned_to, due_date || null, description, client_id || null, contract_id || null, req.params.id, tenantId]
     );
     res.json({ success: true });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.get('/api/backoffice/data-collections', async (req, res) => {
-  const { tenantId } = req.query;
-  try {
-    const [rows] = await pool.query('SELECT * FROM data_collections WHERE tenant_id = ? ORDER BY name ASC', [tenantId]);
-    res.json(rows);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -2041,6 +1786,7 @@ app.get('/api/backoffice/payments/:id/pdf', async (req, res) => {
       headless: 'new'
     });
     const page = await browser.newPage();
+    const payNumber = await paymentNumberLabel(pool, tenantId, p);
     const html = generateVoucherHTML({
       clientName: p.client_name || '---',
       clientNumber: p.client_number || '---',
@@ -2050,7 +1796,8 @@ app.get('/api/backoffice/payments/:id/pdf', async (req, res) => {
       paymentDate: p.payment_date,
       contractNumber: p.contract_id,
       transactionId: p.transaction_id || `P-${p.id}`,
-      tenantName: 'Play Cell'
+      tenantName: 'Play Cell',
+      paymentNumber: payNumber
     });
 
     await page.setContent(html, { waitUntil: 'networkidle0' });
@@ -2193,9 +1940,35 @@ app.get('/api/backoffice/contracts', async (req, res) => {
        ORDER BY ch.synced_at DESC`,
       [tenantId, ...scope.params]
     );
+    // Plazo (nº de cuotas) desde el catálogo de planes y estado del equipo desde Trustonic
+    let plans = [];
+    let devs = [];
+    try {
+      [plans] = await pool.query('SELECT upya_id, name, installments_count FROM payment_plans WHERE tenant_id = ?', [tenantId]);
+      const imeis = [...new Set(rows.map(r => r.imei).filter(Boolean))];
+      if (imeis.length) [devs] = await pool.query('SELECT imei1, imei2, status FROM trustonic_devices WHERE tenant_id = ? AND (imei1 IN (?) OR imei2 IN (?))', [tenantId, imeis, imeis]);
+    } catch (pe) { console.error('contracts enrich:', pe.message); }
+    const planById = new Map(plans.map(p => [String(p.upya_id), p]));
+    const planByName = new Map(plans.map(p => [normalizePlanName(p.name), p]));
+    const devByImei = new Map();
+    devs.forEach(d => { if (d.imei1) devByImei.set(String(d.imei1), d.status); if (d.imei2) devByImei.set(String(d.imei2), d.status); });
+    const addDaysStr = (s, n) => { const [y, m, d] = s.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d) + n * 86400000).toISOString().slice(0, 10); };
     res.json(rows.map(r => {
       const np = computeNextPayment(r);
-      return { ...r, registration_date: toDateOnly(r.registration_date), next_payment_date: np.nextPaymentDate, next_payment_status: np.status, days_overdue: np.daysOverdue, days_until_payment: np.daysUntil, installments_covered: np.installmentsCovered };
+      const reg = toDateOnly(r.registration_date);
+      const plan = planById.get(String(r.plan_id)) || planByName.get(normalizePlanName(r.deal_name));
+      const amount = Number(r.repayment_amount || 0);
+      let n = Number(plan?.installments_count || 0);
+      if (!n && amount > 0) n = Math.round((Number(r.total_value || 0) - Number(r.upfront_payment || 0)) / amount);
+      const freq = parseInt(r.repayment_frequency, 10) || 15;
+      return {
+        ...r, registration_date: reg, next_payment_date: np.nextPaymentDate, next_payment_status: np.status,
+        days_overdue: np.daysOverdue, days_until_payment: np.daysUntil, installments_covered: np.installmentsCovered,
+        installments_total: n || null,
+        next_installment_number: np.status === 'paid' ? null : np.installmentsCovered + 1,
+        contract_end_date: reg && n ? addDaysStr(reg, n * freq) : null,
+        device_status: r.imei ? (devByImei.get(String(r.imei)) || null) : null
+      };
     }));
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -2701,7 +2474,8 @@ app.get('/api/backoffice/payments', async (req, res) => {
   try {
     const scope = await getScopeFilter(tenantId, userId, role, orgId, scopeRole, 'p', storeId, username);
     const query = `
-      SELECT p.*, c.name as client_name, h.product_name, c.client_number, c.email, h.repayment_frequency, h.repayment_amount, u.contact_name AS creator_name
+      SELECT p.*, c.name as client_name, h.product_name, c.client_number, c.email, h.repayment_frequency, h.repayment_amount, u.contact_name AS creator_name,
+        h.deal_name AS contract_deal_name, h.total_value AS contract_total_value, h.paid_value AS contract_paid_value, h.imei AS contract_imei, h.status AS contract_status, h.next_payment_date AS contract_next_payment_date, h.registration_date AS contract_registration_date
       FROM payments p
       LEFT JOIN contract_history h ON (p.contract_id = h.contract_number AND p.tenant_id = h.tenant_id)
       LEFT JOIN client_history c ON (c.upya_id = COALESCE(p.client_id, h.client_id) AND c.tenant_id = p.tenant_id)
@@ -2710,6 +2484,35 @@ app.get('/api/backoffice/payments', async (req, res) => {
       ORDER BY p.payment_date DESC
     `;
     const [rows] = await pool.query(query, [tenantId, ...scope.params]);
+    // Número de pago: acumulado pagado hasta este pago (orden cronológico) → cuotas cubiertas tras descontar el enganche
+    try {
+      const [allPays] = await pool.query('SELECT id, contract_id, amount, status, payment_date FROM payments WHERE tenant_id = ? AND contract_id IS NOT NULL ORDER BY payment_date ASC, id ASC', [tenantId]);
+      const [cons] = await pool.query('SELECT contract_number, upfront_payment, repayment_amount, total_value, plan_id, deal_name FROM contract_history WHERE tenant_id = ?', [tenantId]);
+      const [plans] = await pool.query('SELECT upya_id, name, installments_count FROM payment_plans WHERE tenant_id = ?', [tenantId]);
+      const planById = new Map(plans.map(p => [String(p.upya_id), p]));
+      const planByName = new Map(plans.map(p => [normalizePlanName(p.name), p]));
+      const conBy = new Map(cons.map(c => [String(c.contract_number), c]));
+      const cum = new Map(); const numById = new Map();
+      for (const p of allPays) {
+        if (!PAID_STATUSES.includes(String(p.status || '').toUpperCase())) continue;
+        const k = String(p.contract_id);
+        const c = conBy.get(k); if (!c) continue;
+        const total = (cum.get(k) || 0) + Number(p.amount || 0);
+        cum.set(k, total);
+        const amt = Number(c.repayment_amount || 0);
+        if (!amt) continue;
+        numById.set(p.id, Math.max(0, Math.floor((total - Number(c.upfront_payment || 0)) / amt + 1e-9)));
+      }
+      const totalFor = (k) => {
+        const c = conBy.get(String(k)); if (!c) return null;
+        const pl = planById.get(String(c.plan_id)) || planByName.get(normalizePlanName(c.deal_name));
+        let n = Number(pl?.installments_count || 0);
+        const amt = Number(c.repayment_amount || 0);
+        if (!n && amt > 0) n = Math.round((Number(c.total_value || 0) - Number(c.upfront_payment || 0)) / amt);
+        return n || null;
+      };
+      rows.forEach(r => { r.payment_number = numById.has(r.id) ? numById.get(r.id) : null; r.payment_total = totalFor(r.contract_id); });
+    } catch (ne) { console.error('payment numbers:', ne.message); }
     res.json(rows);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -3301,43 +3104,11 @@ app.get('/api/debug-inventory', async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.get('/api/backoffice/data-collections', async (req, res) => {
-  const { tenantId } = req.query;
-  try {
-    const [rows] = await pool.query('SELECT * FROM data_collections WHERE tenant_id = ? ORDER BY name ASC', [tenantId]);
-    res.json(rows);
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-// CREATE/EDIT DATA COLLECTION
-app.post('/api/backoffice/data-collections', async (req, res) => {
-  const { username, password, collectionData, tenantId } = req.body;
-  try {
-    const upya = new UpyaManageClient(process.env.UPYA_USER, process.env.UPYA_PASS, tenantId);
-    const upya_id = collectionData.upya_id || `FORM-${Date.now()}`;
-    await pool.query(
-      'INSERT INTO data_collections (upya_id, tenant_id, name, category, status, questions_json) VALUES (?, ?, ?, ?, ?, ?)',
-      [upya_id, tenantId, collectionData.name, collectionData.category, collectionData.status || 'ENABLED', JSON.stringify(collectionData.questions)]
-    );
-    res.json({ success: true, upya_id });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.put('/api/backoffice/data-collections/:id', async (req, res) => {
-  const { id } = req.params;
-  const { username, password, collectionData, tenantId } = req.body;
-  try {
-    const upya = new UpyaManageClient(process.env.UPYA_USER, process.env.UPYA_PASS, tenantId);
-    await upya.dataCollections.update(id, collectionData);
-
-    await pool.query(
-      'UPDATE data_collections SET name=?, category=?, questions_json=? WHERE upya_id = ? AND tenant_id = ?',
-      [collectionData.name, collectionData.category, JSON.stringify(collectionData.questions || []), id, tenantId]
-    );
-
-    res.json({ success: true });
-  } catch (error) { res.status(500).json({ error: error.message }); }
-});
+// Colecciones de datos: módulo por capas. La edición se sincroniza con Upya a través de un puerto.
+app.use('/api/backoffice/data-collections', buildDataCollectionsModule({
+  pool,
+  remote: { update: (tenantId, id, data) => new UpyaManageClient(process.env.UPYA_USER, process.env.UPYA_PASS, tenantId).dataCollections.update(id, data) }
+}));
 
 app.post('/api/backoffice/products', async (req, res) => {
   const { username, password, productData, tenantId } = req.body;
@@ -4244,15 +4015,8 @@ app.post('/api/superadmin/auth', async (req, res) => {
     if (user.password) {
       const valid = await bcrypt.compare(password, user.password);
       if (valid) {
-        return res.json({
-          success: true,
-          user: {
-            id: user.id,
-            username: user.username,
-            role: 'superadmin',
-            email: user.email
-          }
-        });
+        const saUser = { id: user.id, username: user.username, role: 'superadmin', email: user.email, tenantId: null };
+        return res.json({ success: true, user: saUser, ...issueTokens(saUser) });
       }
     }
     return res.status(401).json({ success: false, message: 'Credenciales inválidas.' });
@@ -4261,73 +4025,7 @@ app.post('/api/superadmin/auth', async (req, res) => {
   }
 });
 
-app.get('/api/superadmin/tenants', async (req, res) => {
-  try {
-    const [rows] = await pool.query('SELECT * FROM tenants');
-    res.json(rows);
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-app.get('/api/superadmin/tenants/stats', async (req, res) => {
-  try {
-    const [rows] = await pool.query(`
-      SELECT 
-        t.id, t.tenant_id, t.company_name, t.status, t.created_at, t.trustonic_api_key, t.trustonic_domain,
-        (SELECT COUNT(*) FROM inventory WHERE tenant_id = t.tenant_id) AS devices_count,
-        (SELECT COUNT(*) FROM payment_plans WHERE tenant_id = t.tenant_id) AS plans_count,
-        (SELECT COUNT(*) FROM contract_history WHERE tenant_id = t.tenant_id) AS contracts_count,
-        (SELECT COUNT(*) FROM payments WHERE tenant_id = t.tenant_id) AS payments_count,
-        (SELECT COUNT(*) FROM licenses WHERE tenant_id = t.tenant_id) AS total_licenses,
-        (SELECT COUNT(*) FROM licenses WHERE tenant_id = t.tenant_id AND status = 'available') AS available_licenses
-      FROM tenants t
-    `);
-    res.json(rows);
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-app.post('/api/superadmin/tenants', async (req, res) => {
-  const { tenant_id, company_name, status, trustonic_api_key, trustonic_domain } = req.body;
-  if (!tenant_id) {
-    return res.status(400).json({ error: 'tenant_id es requerido.' });
-  }
-  try {
-    await pool.query(
-      'INSERT INTO tenants (tenant_id, company_name, status, trustonic_api_key, trustonic_domain) VALUES (?, ?, ?, ?, ?)',
-      [tenant_id, company_name || null, status || 'active', trustonic_api_key || null, trustonic_domain || null]
-    );
-    res.json({ success: true, message: 'Tenant registrado con éxito.' });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-app.put('/api/superadmin/tenants/:tenantId', async (req, res) => {
-  const { tenantId } = req.params;
-  const { company_name, status, trustonic_api_key, trustonic_domain } = req.body;
-  try {
-    await pool.query(
-      'UPDATE tenants SET company_name = ?, status = ?, trustonic_api_key = ?, trustonic_domain = ? WHERE tenant_id = ?',
-      [company_name || null, status || 'active', trustonic_api_key || null, trustonic_domain || null, tenantId]
-    );
-    res.json({ success: true, message: 'Tenant actualizado con éxito.' });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-app.delete('/api/superadmin/tenants/:tenantId', async (req, res) => {
-  const { tenantId } = req.params;
-  try {
-    await pool.query('DELETE FROM tenants WHERE tenant_id = ?', [tenantId]);
-    res.json({ success: true, message: 'Tenant eliminado con éxito.' });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
+app.use('/api/superadmin/tenants', tenantsModule.superadminRouter);
 
 app.get('/api/superadmin/users', async (req, res) => {
   try {
@@ -4406,6 +4104,13 @@ app.put('/api/superadmin/users/:id', async (req, res) => {
 app.delete('/api/superadmin/users/:id', async (req, res) => {
   const { id } = req.params;
   try {
+    const [[{ n }]] = await pool.query('SELECT COUNT(*) AS n FROM inventory_transfers WHERE user_id = ?', [id]);
+    if (n > 0) {
+      return res.status(409).json({ error: `No se puede eliminar: el usuario tiene ${n} transferencia(s) de inventario registradas. Desactívalo en su lugar.` });
+    }
+    // Conservar historial de auditoría: solo se desvincula el usuario
+    await pool.query('UPDATE operation_logs SET user_id = NULL WHERE user_id = ?', [id]);
+    await pool.query('UPDATE inventory_transfers SET reverted_by = NULL WHERE reverted_by = ?', [id]);
     await pool.query('DELETE FROM user_scopes WHERE user_id = ?', [id]);
     await pool.query('DELETE FROM users WHERE id = ?', [id]);
     res.json({ success: true, message: 'Usuario eliminado con éxito.' });

@@ -3,6 +3,9 @@ import axios from 'axios';
 import { Settings, Save, Mail, Server, Lock, User, Monitor, Image as ImageIcon, ShieldCheck } from 'lucide-react';
 import { motion } from 'framer-motion';
 
+import i18n from './i18n';
+const t = (k, o) => i18n.t(k, o);
+
 const API = import.meta.env.VITE_API_URL || (window.location.hostname === 'localhost' ? 'http://localhost:4000/api' : '/datacenter-api');
 
 export default function ConfigSetup({ session }) {
@@ -164,8 +167,8 @@ export default function ConfigSetup({ session }) {
           <Settings size={24} />
         </div>
         <div>
-          <h2 className="text-2xl font-black text-slate-800 tracking-tight">Configuración del Sistema</h2>
-          <p className="text-slate-500 text-sm mt-0.5">Administra los parámetros técnicos y de integración de tu plataforma</p>
+          <h2 className="text-2xl font-black text-slate-800 tracking-tight">{t('Configuración del Sistema')}</h2>
+          <p className="text-slate-500 text-sm mt-0.5">{t('Administra los parámetros técnicos y de integración de tu plataforma')}</p>
         </div>
       </div>
 
@@ -173,21 +176,21 @@ export default function ConfigSetup({ session }) {
       <div className="bg-white rounded-[24px] border-2 border-slate-100 shadow-sm overflow-hidden mb-6">
         <div className="p-6 border-b border-slate-100 bg-slate-50/50 flex items-center gap-3">
           <Monitor className="text-slate-400" size={20} />
-          <h3 className="font-bold text-slate-800">Personalización (White Label)</h3>
+          <h3 className="font-bold text-slate-800">{t('Personalización (White Label)')}</h3>
         </div>
         <div className="p-6 md:p-8 space-y-6">
           <p className="text-sm text-slate-500 mb-2">
-            Configura el nombre y logotipo de tu plataforma para personalizar la experiencia de tus usuarios.
+            {t('Configura el nombre y logotipo de tu plataforma para personalizar la experiencia de tus usuarios.')}
           </p>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="space-y-1.5">
-              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Nombre del Tenant (Empresa)</label>
+              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Nombre del Tenant (Empresa)')}</label>
               <div className="relative">
                 <User className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
                 <input 
                   type="text"
-                  placeholder="ej. Mi Empresa S.A."
+                  placeholder={t('ej. Mi Empresa S.A.')}
                   className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 pl-12 pr-5 font-bold text-slate-700 focus:border-blue-500 outline-none transition-all"
                   value={whitelabelData.whitelabel_name}
                   onChange={e => setWhitelabelData({...whitelabelData, whitelabel_name: e.target.value})}
@@ -196,11 +199,11 @@ export default function ConfigSetup({ session }) {
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Logotipo (Subir Imagen)</label>
+              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Logotipo (Subir Imagen)')}</label>
               <div className="flex items-center gap-4">
                 {whitelabelData.whitelabel_logo ? (
                   <div className="w-12 h-12 rounded-xl bg-slate-50 border border-slate-200 p-1 flex-shrink-0">
-                    <img src={whitelabelData.whitelabel_logo} alt="Logo preview" className="w-full h-full object-contain" />
+                    <img src={whitelabelData.whitelabel_logo} alt={t('Logo preview')} className="w-full h-full object-contain" />
                   </div>
                 ) : (
                   <div className="w-12 h-12 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-center flex-shrink-0">
@@ -228,7 +231,7 @@ export default function ConfigSetup({ session }) {
                       onClick={() => setWhitelabelData({...whitelabelData, whitelabel_logo: ''})}
                       className="text-[10px] font-bold text-red-500 mt-1 hover:text-red-600 transition-colors"
                     >
-                      Remover Logotipo
+                      {t('Remover Logotipo')}
                     </button>
                   )}
                 </div>
@@ -243,7 +246,7 @@ export default function ConfigSetup({ session }) {
             disabled={loading}
             className="bg-blue-600 hover:bg-blue-700 text-white px-8 py-3.5 rounded-2xl font-black text-sm uppercase tracking-widest shadow-xl shadow-blue-600/30 transition-all active:scale-95 flex items-center gap-2 disabled:opacity-50"
           >
-            <Save size={18} /> {loading ? 'Guardando...' : 'Guardar Personalización'}
+            <Save size={18} /> {loading ? t('Guardando...') : t('Guardar Personalización')}
           </button>
         </div>
       </div>
@@ -253,31 +256,31 @@ export default function ConfigSetup({ session }) {
       <div className="bg-white rounded-[24px] border-2 border-slate-100 shadow-sm overflow-hidden mb-6" id="trustonic-integration-card">
         <div className="p-6 border-b border-slate-100 bg-slate-50/50 flex items-center gap-3">
           <ShieldCheck className="text-slate-400" size={20} />
-          <h3 className="font-bold text-slate-800">Integración Trustonic</h3>
+          <h3 className="font-bold text-slate-800">{t('Integración Trustonic')}</h3>
           <span className={`ml-auto text-[10px] font-black uppercase tracking-widest px-3 py-1 rounded-full ${tkey.configured ? 'bg-emerald-50 text-emerald-600 border border-emerald-100' : 'bg-amber-50 text-amber-600 border border-amber-100'}`}>
-            {tkey.configured ? 'Configurada' : 'Sin configurar'}
+            {tkey.configured ? t('Configurada') : t('Sin configurar')}
           </span>
         </div>
         <div className="p-6 md:p-8 space-y-5">
           <p className="text-sm text-slate-500">
-            API Key de Trustonic de <b>este tenant</b>. Se usa para desbloquear, recargar y administrar los dispositivos. Se guarda cifrada y nunca se vuelve a mostrar.
+            {t('API Key de Trustonic de')} <b>{t('este tenant')}</b>{t('. Se usa para desbloquear, recargar y administrar los dispositivos. Se guarda cifrada y nunca se vuelve a mostrar.')}
           </p>
           {tkey.configured && (
             <div className="text-xs text-slate-500 bg-slate-50 border border-slate-100 rounded-xl px-4 py-3">
-              Key actual: <span className="font-mono font-bold text-slate-700">••••••••{tkey.last4 || ''}</span>
-              {tkey.updatedAt && <> · actualizada {new Date(tkey.updatedAt).toLocaleString('es-MX')}{tkey.updatedBy ? ` por ${tkey.updatedBy}` : ''}</>}
-              {tkey.source === 'env' && <> · (definida en el servidor)</>}
+              {t('Key actual:')} <span className="font-mono font-bold text-slate-700">••••••••{tkey.last4 || ''}</span>
+              {tkey.updatedAt && <> {t('· actualizada')} {new Date(tkey.updatedAt).toLocaleString('es-MX')}{tkey.updatedBy ? ` por ${tkey.updatedBy}` : ''}</>}
+              {tkey.source === 'env' && <> {t('· (definida en el servidor)')}</>}
             </div>
           )}
           <div className="space-y-1.5">
-            <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{tkey.configured ? 'Reemplazar API Key' : 'API Key'}</label>
+            <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{tkey.configured ? t('Reemplazar API Key') : t('API Key')}</label>
             <div className="relative">
               <Lock className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
               <input
                 id="trustonic-api-key-input"
                 type="password"
                 autoComplete="new-password"
-                placeholder="Pega aquí la API Key de Trustonic"
+                placeholder={t('Pega aquí la API Key de Trustonic')}
                 className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 pl-12 pr-5 font-mono text-slate-700 focus:border-blue-500 outline-none transition-all"
                 value={tkey.input}
                 onChange={e => setTkey({ ...tkey, input: e.target.value })}
@@ -290,18 +293,18 @@ export default function ConfigSetup({ session }) {
           {tkey.configured && tkey.source === 'database' && (
             <button type="button" onClick={handleDeleteTrustonicKey} disabled={tkey.busy}
               className="px-5 py-3 rounded-2xl font-black text-xs uppercase tracking-widest text-red-600 bg-red-50 hover:bg-red-100 transition-all disabled:opacity-50">
-              Eliminar
+              {t('Eliminar')}
             </button>
           )}
           {tkey.configured && (
             <button type="button" onClick={handleTestTrustonicKey} disabled={tkey.busy}
               className="px-5 py-3 rounded-2xl font-black text-xs uppercase tracking-widest text-slate-700 bg-white border-2 border-slate-200 hover:border-blue-400 transition-all disabled:opacity-50">
-              Probar conexión
+              {t('Probar conexión')}
             </button>
           )}
           <button type="button" onClick={handleSaveTrustonicKey} disabled={tkey.busy || !tkey.input.trim()}
             className="bg-blue-600 hover:bg-blue-700 text-white px-8 py-3.5 rounded-2xl font-black text-sm uppercase tracking-widest shadow-xl shadow-blue-600/30 transition-all active:scale-95 flex items-center gap-2 disabled:opacity-50">
-            <Save size={18} /> {tkey.busy ? 'Validando...' : 'Validar y guardar'}
+            <Save size={18} /> {tkey.busy ? t('Validando...') : t('Validar y guardar')}
           </button>
         </div>
       </div>
@@ -311,35 +314,35 @@ export default function ConfigSetup({ session }) {
       <div className="bg-white rounded-[24px] border-2 border-slate-100 shadow-sm overflow-hidden mb-6">
         <div className="p-6 border-b border-slate-100 bg-slate-50/50 flex items-center gap-3">
           <Settings className="text-slate-400" size={20} />
-          <h3 className="font-bold text-slate-800">Configuración de Venta</h3>
+          <h3 className="font-bold text-slate-800">{t('Configuración de Venta')}</h3>
         </div>
         <div className="p-6 md:p-8 space-y-6">
           <p className="text-sm text-slate-500 mb-2">
-            Define cómo se expresarán y calcularán el enganche y el interés en los planes de financiamiento.
+            {t('Define cómo se expresarán y calcularán el enganche y el interés en los planes de financiamiento.')}
           </p>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="space-y-1.5">
-              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Tipo de Enganche</label>
+              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Tipo de Enganche')}</label>
               <select 
                 className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-500 outline-none transition-all appearance-none"
                 value={saleConfigData.upfront_type}
                 onChange={e => setSaleConfigData({...saleConfigData, upfront_type: e.target.value})}
               >
-                <option value="Monto">Monto Fijo ($)</option>
-                <option value="Porciento">Porcentaje (%)</option>
+                <option value="Monto">{t('Monto Fijo ($)')}</option>
+                <option value="Porciento">{t('Porcentaje (%)')}</option>
               </select>
             </div>
             
             <div className="space-y-1.5">
-              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Tipo de Interés</label>
+              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Tipo de Interés')}</label>
               <select 
                 className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-500 outline-none transition-all appearance-none"
                 value={saleConfigData.interest_type}
                 onChange={e => setSaleConfigData({...saleConfigData, interest_type: e.target.value})}
               >
-                <option value="Porciento">Porcentaje (%)</option>
-                <option value="Monto">Monto Fijo ($)</option>
+                <option value="Porciento">{t('Porcentaje (%)')}</option>
+                <option value="Monto">{t('Monto Fijo ($)')}</option>
               </select>
             </div>
           </div>
@@ -351,7 +354,7 @@ export default function ConfigSetup({ session }) {
             disabled={loading}
             className="bg-blue-600 hover:bg-blue-700 text-white px-8 py-3.5 rounded-2xl font-black text-sm uppercase tracking-widest shadow-xl shadow-blue-600/30 transition-all active:scale-95 flex items-center gap-2 disabled:opacity-50"
           >
-            <Save size={18} /> {loading ? 'Guardando...' : 'Guardar Configuración de Venta'}
+            <Save size={18} /> {loading ? t('Guardando...') : t('Guardar Configuración de Venta')}
           </button>
         </div>
       </div>
@@ -359,21 +362,21 @@ export default function ConfigSetup({ session }) {
       <div className="bg-white rounded-[24px] border-2 border-slate-100 shadow-sm overflow-hidden mb-6">
         <div className="p-6 border-b border-slate-100 bg-slate-50/50 flex items-center gap-3">
           <Mail className="text-slate-400" size={20} />
-          <h3 className="font-bold text-slate-800">Servidor de Correos (SMTP)</h3>
+          <h3 className="font-bold text-slate-800">{t('Servidor de Correos (SMTP)')}</h3>
         </div>
         <div className="p-6 md:p-8 space-y-6">
           <p className="text-sm text-slate-500 mb-2">
-            Configura las credenciales de tu servidor de correo para habilitar el envío automático de <b>Estados de Cuenta (PDF)</b> y <b>Recordatorios de Pago</b> a tus clientes.
+            {t('Configura las credenciales de tu servidor de correo para habilitar el envío automático de')} <b>{t('Estados de Cuenta (PDF)')}</b> {t('y')} <b>{t('Recordatorios de Pago')}</b> {t('a tus clientes.')}
           </p>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="space-y-1.5">
-              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Servidor (Host)</label>
+              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Servidor (Host)')}</label>
               <div className="relative">
                 <Server className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
                 <input 
                   type="text"
-                  placeholder="ej. smtp.gmail.com"
+                  placeholder={t('ej. smtp.gmail.com')}
                   className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 pl-12 pr-5 font-bold text-slate-700 focus:border-emerald-500 outline-none transition-all"
                   value={formData.smtp_host}
                   onChange={e => setFormData({...formData, smtp_host: e.target.value})}
@@ -382,12 +385,12 @@ export default function ConfigSetup({ session }) {
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Puerto</label>
+              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Puerto')}</label>
               <div className="relative">
                 <Server className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
                 <input 
                   type="number"
-                  placeholder="ej. 465 o 587"
+                  placeholder={t('ej. 465 o 587')}
                   className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 pl-12 pr-5 font-bold text-slate-700 focus:border-emerald-500 outline-none transition-all"
                   value={formData.smtp_port}
                   onChange={e => setFormData({...formData, smtp_port: e.target.value})}
@@ -396,12 +399,12 @@ export default function ConfigSetup({ session }) {
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Usuario / Email</label>
+              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Usuario / Email')}</label>
               <div className="relative">
                 <User className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
                 <input 
                   type="text"
-                  placeholder="ej. notificaciones@miempresa.com"
+                  placeholder={t('ej. notificaciones@miempresa.com')}
                   className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 pl-12 pr-5 font-bold text-slate-700 focus:border-emerald-500 outline-none transition-all"
                   value={formData.smtp_user}
                   onChange={e => setFormData({...formData, smtp_user: e.target.value})}
@@ -410,12 +413,12 @@ export default function ConfigSetup({ session }) {
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">Contraseña</label>
+              <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Contraseña')}</label>
               <div className="relative">
                 <Lock className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
                 <input 
                   type="password"
-                  placeholder="Ingresa la contraseña"
+                  placeholder={t('Ingresa la contraseña')}
                   className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 pl-12 pr-5 font-bold text-slate-700 focus:border-emerald-500 outline-none transition-all"
                   value={formData.smtp_pass}
                   onChange={e => setFormData({...formData, smtp_pass: e.target.value})}
@@ -433,7 +436,7 @@ export default function ConfigSetup({ session }) {
               onChange={e => setFormData({...formData, smtp_secure: e.target.checked})}
             />
             <label htmlFor="smtp_secure" className="text-sm font-bold text-slate-700 cursor-pointer">
-              Usar conexión segura (SSL/TLS)
+              {t('Usar conexión segura (SSL/TLS)')}
             </label>
           </div>
         </div>
@@ -447,7 +450,7 @@ export default function ConfigSetup({ session }) {
             disabled={loading}
             className="px-8 py-3 bg-emerald-600 text-white font-bold rounded-xl hover:bg-emerald-700 shadow-lg shadow-emerald-600/30 transition-all disabled:opacity-50 flex items-center gap-2"
           >
-            <Save size={18} /> {loading ? 'Guardando...' : 'Guardar Configuración SMTP'}
+            <Save size={18} /> {loading ? t('Guardando...') : t('Guardar Configuración SMTP')}
           </button>
         </div>
       </div>
