@@ -9,6 +9,7 @@ import { buildOrgModule } from './modules/org/index.js';
 import { buildClientsModule } from './modules/clients/index.js';
 import { buildContractsModule } from './modules/contracts/index.js';
 import { buildPaymentsModule } from './modules/payments/index.js';
+import { buildTrustonicModule } from './modules/trustonic/index.js';
 import { buildPaymentPlansModule } from './modules/paymentPlans/index.js';
 import { buildProductsModule } from './modules/products/index.js';
 import { buildInventoryModule } from './modules/inventory/index.js';
@@ -1013,95 +1014,12 @@ app.get('/api/backoffice/summary', async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// Rutas de claves Trustonic (/settings/trustonic*) se declaran más abajo y deben ir antes del router genérico.
-// --- API key de Trustonic por tenant (Sistema > Integración Trustonic) ---
-// Pueden gestionarla: el admin del propio tenant o un usuario global (admin/superadmin con tenant_id NULL).
-async function requireTenantKeyManager(req, res, tenantId) {
-  const actor = req.get('X-Actor-Username');
-  if (!tenantId) { res.status(400).json({ error: 'tenantId es requerido' }); return null; }
-  if (!actor) { res.status(403).json({ error: 'Usuario no identificado' }); return null; }
-  const [u] = await pool.query('SELECT username, role, tenant_id FROM users WHERE username = ? LIMIT 1', [actor]);
-  const user = u[0];
-  const isGlobal = user && (user.role === 'superadmin' || (user.role === 'admin' && !user.tenant_id));
-  const isTenantAdmin = user && user.role === 'admin' && user.tenant_id === tenantId;
-  if (!isGlobal && !isTenantAdmin) {
-    res.status(403).json({ error: 'Solo el administrador del tenant o un usuario global puede gestionar la API key de Trustonic' });
-    return null;
-  }
-  return actor;
-}
-
-// --- Enrolamiento en Trustonic (solo admin; usa la API key del tenant) ---
-app.post('/api/backoffice/trustonic/enroll', async (req, res) => {
-  try {
-    const { tenantId, devices } = req.body || {};
-    const actor = await requireTenantKeyManager(req, res, tenantId); if (!actor) return;
-    const out = await trustonicApi.enrollDevices(pool, tenantId, devices, actor);
-    res.json(out);
-  } catch (e) { res.status(400).json({ error: e.message }); }
-});
-
-app.get('/api/backoffice/trustonic/enroll/:uploadId', async (req, res) => {
-  try {
-    const { tenantId } = req.query;
-    const actor = await requireTenantKeyManager(req, res, tenantId); if (!actor) return;
-    res.json(await trustonicApi.enrollStatus(pool, tenantId, req.params.uploadId));
-  } catch (e) { res.status(400).json({ error: e.message }); }
-});
-
-app.get('/api/backoffice/settings/trustonic', async (req, res) => {
-  try {
-    const { tenantId } = req.query;
-    const actor = await requireTenantKeyManager(req, res, tenantId); if (!actor) return;
-    const [r] = await pool.query('SELECT trustonic_api_key_enc IS NOT NULL AS configured, trustonic_key_last4, trustonic_key_updated_at, trustonic_key_updated_by FROM tenant_settings WHERE tenant_id = ?', [tenantId]);
-    const row = r[0];
-    const fromEnv = !row?.configured && !!process.env[`TRUSTONIC_API_KEY_${String(tenantId).toUpperCase().replace(/[^A-Z0-9]/g, '_')}`];
-    res.json({
-      configured: !!row?.configured || fromEnv,
-      source: row?.configured ? 'database' : (fromEnv ? 'env' : null),
-      last4: row?.trustonic_key_last4 || null,
-      updatedAt: row?.trustonic_key_updated_at || null,
-      updatedBy: row?.trustonic_key_updated_by || null
-    });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.put('/api/backoffice/settings/trustonic', async (req, res) => {
-  try {
-    const { tenantId, apiKey } = req.body || {};
-    const actor = await requireTenantKeyManager(req, res, tenantId); if (!actor) return;
-    const key = String(apiKey || '').trim();
-    if (key.length < 16) return res.status(400).json({ error: 'La API key no es válida' });
-    let check;
-    try { check = await verifyTrustonicKey(key); }
-    catch (e) { return res.status(400).json({ error: `Trustonic rechazó la API key: ${e.message}` }); }
-    if (check.tenants.length > 0 && check.tenants.length < 20 && !check.tenants.includes(tenantId)) {
-      return res.status(400).json({ error: `La API key es válida pero no pertenece al tenant "${tenantId}"` });
-    }
-    await saveTenantTrustonicKey(pool, tenantId, key, actor);
-    res.json({ success: true, last4: key.slice(-4) });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.post('/api/backoffice/settings/trustonic/test', async (req, res) => {
-  try {
-    const { tenantId } = req.body || {};
-    const actor = await requireTenantKeyManager(req, res, tenantId); if (!actor) return;
-    const key = await getTenantTrustonicKey(pool, tenantId);
-    if (!key) return res.status(404).json({ success: false, error: 'No hay API key configurada para este tenant' });
-    const check = await verifyTrustonicKey(key);
-    res.json({ success: true, tenantsVisible: check.tenants.length });
-  } catch (e) { res.status(400).json({ success: false, error: e.message }); }
-});
-
-app.delete('/api/backoffice/settings/trustonic', async (req, res) => {
-  try {
-    const tenantId = req.query.tenantId || req.body?.tenantId;
-    const actor = await requireTenantKeyManager(req, res, tenantId); if (!actor) return;
-    await deleteTenantTrustonicKey(pool, tenantId);
-    res.json({ success: true });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
+// Trustonic: claves por tenant (Sistema > Integración), enrolamiento (solo admin), dispositivos y acciones.
+// Las rutas de claves deben ir antes del router genérico de settings.
+const trustonicModule = buildTrustonicModule({ pool, api: trustonicApi,
+  keys: { get: getTenantTrustonicKey, verify: verifyTrustonicKey, save: saveTenantTrustonicKey, delete: deleteTenantTrustonicKey } });
+app.use('/api/backoffice/settings/trustonic', trustonicModule.keys);
+app.use('/api/backoffice/trustonic', trustonicModule.enroll);
 
 app.use('/api/backoffice/settings', buildTenantSettingsModule({ pool }));
 
@@ -1359,163 +1277,9 @@ app.put('/api/backoffice/actions/:id', async (req, res) => {
 // Clientes: módulo por capas; la billetera externa (Dynamicore) se inyecta como puerto.
 app.use('/api/backoffice/clients', buildClientsModule({ pool, wallet: { ensure: (id, tenantId) => ensureClientWallet(id, tenantId) } }));
 
-app.get('/api/backoffice/trustonic-devices', async (req, res) => {
-  const { tenantId } = req.query;
-  try {
-    const [devices] = await pool.query('SELECT * FROM trustonic_devices WHERE tenant_id = ? ORDER BY last_change DESC', [tenantId]);
-    
-    // Calcular resumen
-    const [summary] = await pool.query(`
-      SELECT 
-        service,
-        COUNT(CASE WHEN status = 'Inactivo' THEN 1 END) as inactivo,
-        COUNT(CASE WHEN status = 'Listo para su uso' THEN 1 END) as listo,
-        COUNT(CASE WHEN status = 'Activo' THEN 1 END) as activo,
-        COUNT(CASE WHEN status = 'Bloqueado' THEN 1 END) as bloqueado,
-        COUNT(CASE WHEN status = 'Liberado' THEN 1 END) as liberado,
-        COUNT(*) as total
-      FROM trustonic_devices
-      WHERE tenant_id = ?
-      GROUP BY service
-    `, [tenantId]);
-
-    res.json({ devices, summary });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.post('/api/backoffice/trustonic-devices', async (req, res) => {
-  try {
-    const { imei1, imei2, service, status, brand, model, expiration_date, tenantId } = req.body;
-    await pool.query(
-      'INSERT INTO trustonic_devices (imei1, imei2, tenant_id, service, status, brand, model, expiration_date, last_change) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())',
-      [imei1, imei2, tenantId, service, status, brand, model, expiration_date || null]
-    );
-    res.json({ success: true });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.put('/api/backoffice/trustonic-devices/:imei1', async (req, res) => {
-  try {
-    const { imei1 } = req.params;
-    const { service, status, brand, model, expiration_date, tenantId } = req.body;
-    await pool.query(
-      'UPDATE trustonic_devices SET service = ?, status = ?, brand = ?, model = ?, expiration_date = ?, last_change = NOW() WHERE imei1 = ? AND tenant_id = ?',
-      [service, status, brand, model, expiration_date || null, imei1, tenantId]
-    );
-    res.json({ success: true });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.post('/api/backoffice/trustonic-actions', async (req, res) => {
-  const { action, imei, tenantId, title, message, lockMessage, reason, comment } = req.body;
-  const targetTenant = tenantId || req.headers['x-tenant-id'] || 'tests';
-  if (!imei) return res.status(400).json({ error: 'IMEI requerido' });
-
-  try {
-    let apiResult = null;
-    let newStatus = null;
-    const act = (action || '').toLowerCase();
-
-    if (act === 'lock' || act === 'lock_message') {
-      try {
-        apiResult = await trustonicApi.lockDevice(pool, targetTenant, imei, lockMessage || 'Dispositivo bloqueado por falta de pago');
-      } catch (err) {
-        apiResult = { message: err.message };
-      }
-      newStatus = 'Bloqueado';
-    } else if (act === 'unlock') {
-      try {
-        apiResult = await trustonicApi.unlockDevice(pool, targetTenant, imei);
-      } catch (err) {
-        apiResult = { message: err.message };
-      }
-      newStatus = 'Activo';
-    } else if (act === 'inhabilitar') {
-      try {
-        apiResult = await trustonicApi.archiveDevice(pool, targetTenant, imei);
-      } catch (err) {
-        apiResult = { message: err.message };
-      }
-      newStatus = 'Inactivo';
-    } else if (act === 'liberar') {
-      try {
-        apiResult = await trustonicApi.releaseDevice(pool, targetTenant, imei, reason || 'Liberación por fin de contrato');
-      } catch (err) {
-        apiResult = { message: err.message };
-      }
-      newStatus = 'Liberado';
-    } else if (act === 'notificar') {
-      try {
-        apiResult = await trustonicApi.notifyDevice(pool, targetTenant, imei, title || 'Aviso Bantos', message || 'Por favor revise su cuenta', 'HEADSUP');
-      } catch (err) {
-        apiResult = { message: err.message };
-      }
-    } else if (act === 'pin_unlock') {
-      try {
-        apiResult = await trustonicApi.pinUnlockDevice(pool, targetTenant, imei);
-      } catch (err) {
-        apiResult = { message: err.message };
-      }
-    } else if (act === 'report_stolen') {
-      try {
-        apiResult = await trustonicApi.reportStolenDevice(pool, targetTenant, imei, 'REPORT');
-      } catch (err) {
-        apiResult = { message: err.message };
-      }
-      newStatus = 'Robado';
-    } else if (act === 'transfer_tenant') {
-      const { targetTenantId } = req.body;
-      try {
-        apiResult = await trustonicApi.transferDevice(pool, targetTenant, imei, targetTenantId);
-      } catch (err) {
-        apiResult = { message: err.message };
-      }
-    } else if (act === 'activate') {
-      const { serviceName } = req.body;
-      try {
-        apiResult = await trustonicApi.activateDevice(pool, targetTenant, imei, serviceName || 'Prepago');
-      } catch (err) {
-        apiResult = { message: err.message };
-      }
-      newStatus = 'Activo';
-    } else if (act === 'deactivate') {
-      try {
-        apiResult = await trustonicApi.deactivateDevice(pool, targetTenant, imei);
-      } catch (err) {
-        apiResult = { message: err.message };
-      }
-      newStatus = 'Inactivo';
-    } else {
-      return res.status(400).json({ error: 'Acción de Trustonic no válida' });
-    }
-
-    // Si Trustonic no confirmó la operación, no se toca el estado local ni se registra como completada
-    if (!apiResult || apiResult.success !== true) {
-      return res.status(502).json({ success: false, action, imei, error: apiResult?.message || 'Trustonic no confirmó la operación' });
-    }
-
-    // Actualizar estado local si aplica
-    if (newStatus) {
-      await pool.query(
-        'UPDATE trustonic_devices SET status = ?, last_change = NOW() WHERE imei1 = ? OR imei2 = ?',
-        [newStatus, imei, imei]
-      );
-    }
-
-    // Registrar en log de auditoría
-    const logComment = comment || message || lockMessage || reason || 'Sin comentario';
-    await pool.query(
-      `INSERT INTO trustonic_logs (imei1, tenant_id, operation_date, operation_type, status, comment) 
-       VALUES (?, ?, NOW(), ?, ?, ?)`,
-      [imei, targetTenant, `Acción Ejecutada: ${action.toUpperCase()}`, newStatus || 'Completado', logComment]
-    );
-
-    res.json({ success: true, action, imei, status: newStatus, result: apiResult });
-  } catch (e) {
-    console.error('>>> [TRUSTONIC ACTION ERROR]:', e.message);
-    res.status(500).json({ error: e.message });
-  }
-});
+// Dispositivos y acciones Trustonic (el proveedor entra por el puerto `gateway`).
+app.use('/api/backoffice/trustonic-devices', trustonicModule.devices);
+app.use('/api/backoffice/trustonic-actions', trustonicModule.actions);
 
 app.get('/api/backoffice/trustonic-logs', async (req, res) => {
   const { tenantId } = req.query;
