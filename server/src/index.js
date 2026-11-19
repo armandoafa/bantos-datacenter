@@ -1,8 +1,5 @@
-import nodemailer from 'nodemailer';
 import express from 'express';
-import cors from 'cors';
 import dotenv from 'dotenv';
-import axios from 'axios';
 import UpyaManageClient from '../modules/upya-api-client/src/index.js';
 import pool from './config/db.js';
 import { buildOrgModule } from './modules/org/index.js';
@@ -31,7 +28,6 @@ import { buildUsersModule } from './modules/users/index.js';
 import { buildDataCollectionsModule } from './modules/dataCollections/index.js';
 import { buildTenantSettingsModule } from './modules/tenantSettings/index.js';
 import { buildMessageTemplatesModule } from './modules/messageTemplates/index.js';
-import { scrapeTrustonic } from './services/trustonic.js';
 import * as trustonicApi from './services/trustonicApi.js';
 import { getTenantTrustonicKey, verifyTrustonicKey, saveTenantTrustonicKey, deleteTenantTrustonicKey } from './services/trustonicKeys.js';
 import { validateContractImei } from './services/contractImei.js';
@@ -43,250 +39,38 @@ import { createRequire } from 'module';
 import path from 'path';
 import fs from 'fs';
 import bcrypt from 'bcryptjs';
-import puppeteer from 'puppeteer';
-import { generateContractHTML, generateVoucherHTML } from './pdf-template.js';
-import { paymentNumberLabel } from './services/paymentNumber.js';
-import helmet from 'helmet';
-import { rateLimit } from 'express-rate-limit';
-import jwt from 'jsonwebtoken';
-import swaggerUi from 'swagger-ui-express';
-import swaggerJsdoc from 'swagger-jsdoc';
 import crypto from 'crypto';
 import apiV1Router from './routes/apiV1.js';
 import { issueTokens, verifyToken } from './auth/tokens.js';
 import { authenticate } from './auth/middleware.js';
 
-const require = createRequire(import.meta.url);
-const PizZip = require('pizzip');
-const Docxtemplater = require('docxtemplater');
-const ImageModule = require('docxtemplater-image-module-free');
-const sizeOf = require('image-size');
+import { createClientWallet } from './services/clientWallet.js';
+import { createPaymentEffects } from './services/paymentEffects.js';
+import { createAuditMiddleware } from './shared/http/auditMiddleware.js';
+import { applyHttpBasics } from './config/http.js';
+import { ensureBootstrapTables } from './config/bootstrapSchema.js';
 
+const require = createRequire(import.meta.url);
 const multer = require('multer');
 const { parse: csvParse } = require('csv-parse/sync');
 const pdfParse = require('pdf-parse');
-// Helper: Garantizar que un cliente tenga Wallet/CLABE e iniciar pago recurrente
-async function ensureClientWallet(clientId, tenantId, amount = null) {
-  if (!clientId || !tenantId) return;
-  try {
-    const [clients] = await pool.query('SELECT * FROM client_history WHERE upya_id = ? AND tenant_id = ?', [clientId, tenantId]);
-    if (clients.length === 0) return;
-    const clientData = clients[0];
-
-    let clabe = clientData.clabe;
-    let dcClientId = clientData.wallet_client_id;
-    let dcAccountId = clientData.wallet_account_id;
-
-    // 1. Generar Wallet si no existe
-    if (!clabe) {
-      console.log(`>>> [AUTO-STP] Iniciando generación de Wallet para: ${clientData.name} (${clientId})`);
-
-      // Paso 1: Crear Cliente en DynamiCore
-      if (!dcClientId) {
-        const dcClient = await dynamicore.createClient({ 
-          name: clientData.name, 
-          email: clientData.email, 
-          rfc: null // Se genera uno genérico en el servicio
-        });
-        // Capturar ID del objeto directo o del array de respuesta
-        dcClientId = dcClient.id || dcClient.message?.data?.[0]?.id;
-      }
-
-      // Paso 2: Crear Cuenta/Wallet
-      if (dcClientId && !dcAccountId) {
-        const dcAccount = await dynamicore.createAccount(dcClientId);
-        // Capturar ID del objeto directo o del array de respuesta
-        dcAccountId = dcAccount.id || dcAccount.message?.data?.[0]?.id;
-      }
-
-      // Paso 3: Consultar CLABE
-      if (dcAccountId) {
-        await new Promise(r => setTimeout(r, 2000));
-        const resAccount = await dynamicore.getAccount(dcAccountId);
-        // Extraer cuenta del mensaje o del objeto raíz
-        const accountData = resAccount.message?.data?.[0] || resAccount;
-        clabe = accountData.properties?.clabe;
-
-        // Guardar en DB
-        await pool.query(
-          'UPDATE client_history SET wallet_client_id = ?, wallet_account_id = ?, clabe = ? WHERE upya_id = ? AND tenant_id = ?',
-          [dcClientId, dcAccountId, clabe || null, clientId, tenantId]
-        );
-        
-        console.log(`>>> [AUTO-STP] Wallet finalizada para ${clientId}. CLABE: ${clabe || 'PENDIENTE'}`);
-      }
-    }
-
-    // 2. Si ya tenemos CLABE y se especificó un monto, crear solicitud de pago en Conekta
-    if (clabe && amount) {
-      console.log(`>>> [CONEKTA] Creando solicitud SPEI para ${clientData.name} por $${amount}`);
-      const speiRes = await dynamicore.createConektaSpeiPayment({
-        amount: amount,
-        description: `Pago Recurrente Bantos - ${clientData.name}`,
-        customerName: clientData.name,
-        customerEmail: clientData.email,
-        customerPhone: null // El servicio pondrá uno genérico
-      });
-      console.log(`>>> [CONEKTA] Solicitud SPEI creada exitosamente:`, speiRes.id || speiRes.message);
-    }
-
-  } catch (e) {
-    console.error(`[AUTO-GATEWAY Error] para cliente ${clientId}:`, e.response?.data || e.message);
-  }
-}
 
 dotenv.config();
-
 
 const app = express();
 const PORT = Number(process.env.PORT) || 4000;
 
-// ── Seguridad: Helmet ─────────────────────────────────────────────────────────
-// Agrega cabeceras HTTP de seguridad al API (segunda línea de defensa tras Nginx)
-app.use(helmet({
-  // CSP desactivado aquí — lo gestiona Nginx para el frontend
-  // El API solo sirve JSON, no HTML, por lo que no necesita CSP complejo
-  contentSecurityPolicy: false,
-  // HSTS también lo gestiona Nginx, evitamos duplicarlo
-  hsts: false,
-}));
+applyHttpBasics(app);
 
-// ── Seguridad: Rate Limiting ──────────────────────────────────────────────────
-// Límite general: 200 peticiones cada 15 minutos por IP
-const generalLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 200,
-  standardHeaders: 'draft-8',
-  legacyHeaders: false,
-  message: { success: false, message: 'Demasiadas peticiones. Intenta de nuevo en 15 minutos.' },
-});
-// ⚠️  Rate limiting desactivado temporalmente durante QA — re-habilitar en producción
-// app.use(generalLimiter);
+// Servicios compartidos (puertos hacia pasarela de pagos, Upya y Trustonic).
+const clientWallet = createClientWallet({ pool, gateway: dynamicore });
+const ensureClientWallet = (...a) => clientWallet.ensure(...a);
+const { pushPaymentToUpya, applyTrustonicReloadForPayment } = createPaymentEffects({ pool, trustonicApi, UpyaManageClient, refreshContractNextPayment });
 
-// Límite estricto para el endpoint de autenticación: 10 intentos cada 15 minutos por IP
-// Mitiga ataques de fuerza bruta sobre el login
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 10,
-  standardHeaders: 'draft-8',
-  legacyHeaders: false,
-  message: { success: false, message: 'Demasiados intentos de acceso. Espera 15 minutos antes de intentarlo de nuevo.' },
-  skipSuccessfulRequests: true, // No penaliza logins exitosos
-});
-// ─────────────────────────────────────────────────────────────────────────────
-
-// Orígenes permitidos - se acepta tanto admin.bantos.cloud como bantos.cloud
-const allowedOrigins = [
-  'https://bantos.cloud',
-  'https://lms.bantos.cloud',
-  'https://admin.bantos.cloud',
-  'https://insight.bantos.cloud',
-  'https://payment.bantos.cloud',
-  'http://localhost:5173',
-  'http://localhost:5174',
-  'http://localhost:3000',
-];
-
-app.use(cors({
-  origin: (origin, callback) => {
-    // Permitir requests sin origin (ej. curl, Postman, mobile apps)
-    if (!origin) return callback(null, true);
-    if (allowedOrigins.includes(origin)) return callback(null, true);
-    callback(new Error(`CORS bloqueado para el origen: ${origin}`));
-  },
-  credentials: true,
-}));
-
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ limit: '50mb', extended: true }));
-
-// --- AUDITORÍA AUTOMÁTICA DE OPERACIONES ---
-// Registra en operation_logs toda operación de escritura exitosa del backoffice,
-// con un detalle legible de la operación realizada.
-const AUDIT_SKIP = [/\/auth$/, /\/login/, /\/sync/, /\/audit/, /\/support/, /\/ai\b/, /\/chat/, /\/batch-import/];
-const AUDIT_SENSITIVE = ['password', 'pass', 'api_secret', 'secret', 'token', 'signature', 'pdf', 'file', 'image', 'logo', 'photo', 'base64', 'apikey', 'api_key'];
-const AUDIT_META = ['storeId', 'role', 'actorUsername', 'tenantId', 'tenant_id'];
-const AUDIT_ENTITIES = {
-  users: 'usuario', clients: 'cliente', contracts: 'contrato', payments: 'pago', products: 'producto',
-  'payment-plans': 'plan de pago', 'org-structure': 'nodo organizacional', inventory: 'inventario',
-  transfers: 'transferencia', sales: 'venta', 'api-keys': 'API key', settings: 'configuración',
-  'trustonic-devices': 'dispositivo Trustonic', trustonic: 'dispositivo Trustonic', terms: 'términos y condiciones',
-  'data-collections': 'formulario', actions: 'acción'
-};
-const AUDIT_VERB = { POST: ['CREATE', 'Creó'], PUT: ['UPDATE', 'Actualizó'], PATCH: ['UPDATE', 'Actualizó'], DELETE: ['DELETE', 'Eliminó'] };
-
-function sanitizeAuditBody(body) {
-  if (!body || typeof body !== 'object') return {};
-  const out = {};
-  for (const [k, v] of Object.entries(body)) {
-    if (AUDIT_META.includes(k)) continue;
-    if (AUDIT_SENSITIVE.some(s => k.toLowerCase().includes(s))) continue;
-    if (v === undefined || v === null || v === '') continue;
-    if (typeof v === 'string' && v.length > 200) continue;
-    if (typeof v === 'object') { try { const s = JSON.stringify(v); if (s.length <= 300) out[k] = v; } catch (_) {} continue; }
-    out[k] = v;
-  }
-  return out;
-}
-
+// Autenticación y auditoría automática de operaciones.
 app.use('/api', authenticate);
-
-app.use('/api', (req, res, next) => {
-  if (!AUDIT_VERB[req.method]) return next();
-  if (req.path.startsWith('/v1/')) return next(); // API pública tiene su propio registro
-  if (AUDIT_SKIP.some(r => r.test(req.path))) return next();
-
-  let responseBody;
-  const originalJson = res.json.bind(res);
-  res.json = (b) => { responseBody = b; return originalJson(b); };
-
-  res.on('finish', async () => {
-    try {
-      if (res.statusCode >= 400) return;
-      if (responseBody && responseBody.success === false) return;
-      const body = req.body || {};
-      const tenantId = body.tenantId || body.tenant_id || req.query.tenantId || null;
-      if (!tenantId) return;
-
-      const segments = req.path.split('/').filter(Boolean).filter(s => s !== 'backoffice');
-      const resourceKey = segments[0] || 'recurso';
-      const action = segments.length > 2 ? segments[segments.length - 1] : null; // ej. /devices/:id/lock
-      const entity = AUDIT_ENTITIES[resourceKey] || resourceKey.replace(/-/g, ' ');
-      const [verbCode, verbText] = AUDIT_VERB[req.method];
-      const pathId = segments.length > 1 ? segments[1] : null;
-      const resourceId = responseBody?.id || responseBody?.insertId || pathId || body.id || body.upya_id || null;
-
-      const processType = `${resourceKey.replace(/-/g, '_').toUpperCase()}_${action && !/^\d+$/.test(action) ? action.replace(/-/g, '_').toUpperCase() : verbCode}`;
-
-      const clean = sanitizeAuditBody(body);
-      const label = clean.contact_name || clean.name || clean.username || clean.full_name || clean.imei || clean.email || null;
-      let summary = action && !/^\d+$/.test(action)
-        ? `Ejecutó "${action}" sobre ${entity}${resourceId ? ` #${resourceId}` : ''}`
-        : `${verbText} ${entity}${label ? ` "${label}"` : ''}${resourceId ? ` (ID ${resourceId})` : ''}`;
-      const fields = {};
-      Object.entries(clean).filter(([k]) => k !== 'id').slice(0, 10).forEach(([k, v]) => { fields[k] = v; });
-      const detail = JSON.stringify({ summary, method: req.method, endpoint: req.originalUrl.split('?')[0], fields });
-
-      const actor = req.get('X-Actor-Username') || body.actorUsername || null;
-      let userId = null;
-      if (actor) {
-        const [u] = await pool.query('SELECT id FROM users WHERE username = ? LIMIT 1', [actor]);
-        if (u.length) userId = u[0].id;
-      }
-      await pool.query(
-        'INSERT INTO operation_logs (user_id, tenant_id, process_type, process_id, detail, status) VALUES (?, ?, ?, ?, ?, ?)',
-        [userId, tenantId, processType, String(resourceId || label || '-').slice(0, 100), detail, 'SUCCESS']
-      );
-    } catch (e) { console.error('Audit middleware error:', e.message); }
-  });
-  next();
-});
-
+app.use('/api', createAuditMiddleware({ pool }));
 app.use('/api', apiV1Router);
-
-
-
-
 
 // Servir archivos firmados estáticamente e inicializar directorios
 const SIGNED_DIR = path.join(process.cwd(), 'signed');
@@ -379,61 +163,6 @@ app.use('/api/backoffice/payments', buildPaymentsModule({ pool, rules: {
   ensureWallet: (clientId, tenantId, amount) => ensureClientWallet(clientId, tenantId, amount)
 } }));
 
-// Helper para pushear pagos en tiempo real a Upya
-async function pushPaymentToUpya(paymentData, tenantId) {
-  try {
-    if (!process.env.UPYA_USER || !process.env.UPYA_PASS) return;
-    const upya = new UpyaManageClient(process.env.UPYA_USER, process.env.UPYA_PASS);
-    
-    // Inyectar header tenantId al cliente de datos y api si es necesario en el entorno Upya
-    if (tenantId) {
-      upya.dataClient.defaults.headers.common['tenant'] = tenantId;
-      upya.apiClient.defaults.headers.common['tenant'] = tenantId;
-    }
-
-    const payload = {
-      contractReference: paymentData.contract_id,
-      clientReference: paymentData.client_id,
-      amount: parseFloat(paymentData.amount),
-      method: paymentData.method || 'Bantos Data Center',
-      date: paymentData.payment_date ? new Date(paymentData.payment_date).toISOString() : new Date().toISOString(),
-      agent: paymentData.createdBy || 'Bantos System'
-    };
-
-    console.log(`>>> [UPYA PUSH] Enviando pago a Upya para contrato ${payload.contractReference}...`);
-    // Se utiliza /data/payments/manual o /data/payments/external dependiendo de Upya
-    await upya.payments.manual(payload).catch(e => {
-       // Si falla manual, intentamos external como fallback
-       return upya.payments.external(payload);
-    });
-    console.log(`>>> [UPYA PUSH] Pago registrado exitosamente en Upya.`);
-  } catch (err) {
-    console.error(`[UPYA PUSH ERROR] Fallo al enviar pago a Upya:`, err.response?.data || err.message);
-  }
-}
-
-// Resuelve IMEI y días de recarga del contrato y aplica Reload en Trustonic. Lanza error si no se puede.
-async function applyTrustonicReloadForPayment({ tenantId, contract_id, imei, serialNumber }) {
-  let targetImei = imei || serialNumber;
-  let freq = null;
-  if (contract_id) {
-    const [cRows] = await pool.query(
-      'SELECT imei, repayment_frequency FROM contract_history WHERE (upya_id = ? OR id = ? OR contract_number = ?) AND tenant_id = ? LIMIT 1',
-      [contract_id, contract_id, contract_id, tenantId]
-    );
-    if (cRows.length > 0) {
-      targetImei = targetImei || cRows[0].imei;
-      freq = cRows[0].repayment_frequency;
-    }
-  }
-  if (!targetImei) {
-    throw new Error(`El contrato ${contract_id} no tiene IMEI registrado (contract_history.imei); no se pudo recargar en Trustonic. Envía el imei en la solicitud o regístralo en el contrato`);
-  }
-  const days = trustonicApi.frequencyToDays(freq);
-  const np = await refreshContractNextPayment(pool, tenantId, contract_id).catch(() => null);
-  return trustonicApi.reloadDevice(pool, tenantId, targetImei, days, { targetDate: np?.nextPaymentDate || null });
-}
-
 // Finiquito anticipado: módulo por capas; Upya y Trustonic entran como puertos.
 app.use('/api/backoffice/contracts', buildSettlementsModule({ pool, rules: {
   paidStatusSql: PAID_STATUS_SQL,
@@ -514,49 +243,5 @@ app.use('/api/insight', insightModule.router);
 
 app.listen(PORT, async () => {
   console.log(`Bantos Data Center API → puerto ${PORT}`);
-
-  // Crear tabla de idempotencia para clientes del webview de pagos
-  try {
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS webview_customers (
-        id            INT AUTO_INCREMENT PRIMARY KEY,
-        customer_id   VARCHAR(255) NOT NULL,
-        username      VARCHAR(255) NOT NULL,
-        email         VARCHAR(255) NOT NULL,
-        first_name    VARCHAR(255),
-        last_name     VARCHAR(255),
-        phone         VARCHAR(50),
-        created_at    DATETIME DEFAULT CURRENT_TIMESTAMP,
-        UNIQUE KEY uq_username (username),
-        UNIQUE KEY uq_email    (email)
-      )
-    `);
-    console.log('>>> [DB] Tabla webview_customers lista.');
-  } catch (e) {
-    console.warn('>>> [DB] No se pudo crear tabla webview_customers:', e.message);
-  }
-
-  // Crear tabla para drafts
-  try {
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS sales_drafts (
-          id VARCHAR(100) PRIMARY KEY,
-          tenant_id VARCHAR(100) NOT NULL,
-          created_by_user_id INT,
-          org_id INT,
-          store_id INT,
-          client_name VARCHAR(255),
-          device_name VARCHAR(255),
-          status VARCHAR(100),
-          payload LONGTEXT,
-          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-          FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE SET NULL,
-          INDEX idx_tenant (tenant_id)
-      );
-    `);
-    console.log('>>> [DB] Tabla sales_drafts lista.');
-  } catch (e) {
-    console.warn('>>> [DB] No se pudo crear tabla sales_drafts:', e.message);
-  }
+  await ensureBootstrapTables(pool);
 });
-
