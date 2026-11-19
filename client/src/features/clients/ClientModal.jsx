@@ -1,10 +1,10 @@
 import { useState, useEffect, useRef } from 'react';
 import { Users, FileText, Smartphone, X, Trash2, Check, Camera, Copy, QrCode } from 'lucide-react';
 import { motion } from 'framer-motion';
-import axios from 'axios';
 import { API } from '../../api/config';
 import { compressImageFile } from '../scanner/compressImageFile';
 import { t } from '../../shared/t';
+import { api } from '../../api/http.js';
 
 export const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet, orgStructure = [] }) => {
   const fileFrontRef = useRef(null);
@@ -87,7 +87,7 @@ export const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet,
   const handleStartScanSession = async (mode = 'docs') => {
     try {
       const clientName = `${formData.first_name} ${formData.last_name}`.trim() || 'Cliente';
-      const res = await axios.post(`${API}/backoffice/scan-session/create`, { clientName });
+      const res = await api.post(`/backoffice/scan-session/create`, { clientName });
       if (res.data.success) {
         const sid = res.data.sessionId;
         setScanSessionId(sid);
@@ -105,7 +105,7 @@ export const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet,
     if (showScanModal && scanSessionId) {
       interval = setInterval(async () => {
         try {
-          const res = await axios.get(`${API}/backoffice/scan-session/${scanSessionId}`);
+          const res = await api.get(`/backoffice/scan-session/${scanSessionId}`);
           if (res.data.success && res.data.session) {
             const sess = res.data.session;
             setFormData(prev => ({
@@ -153,7 +153,7 @@ export const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet,
         try {
           const tenantId = localStorage.getItem('tenantId') || (window.session || {}).tenantId || 'c-romel';
           const token = localStorage.getItem('token') || (window.session || {}).token;
-          const res = await axios.get(`${API}/backoffice/clients/${client.id || client.upya_id}/documents?tenantId=${tenantId}`, {
+          const res = await api.get(`/backoffice/clients/${client.id || client.upya_id}/documents?tenantId=${tenantId}`, {
             headers: token ? { 'Authorization': `Bearer ${token}` } : {}
           });
           setFormData(prev => ({

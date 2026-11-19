@@ -1,9 +1,9 @@
 import { useState, useEffect } from 'react';
 import { RefreshCw, X, CheckSquare, AlertCircle, Lock } from 'lucide-react';
-import axios from 'axios';
 import { API } from '../../api/config';
 import { DynamicoreIframeContainer } from '../payments/DynamicoreIframeContainer';
 import { t } from '../../shared/t';
+import { api } from '../../api/http.js';
 
 export const SettlementModal = ({ isOpen, onClose, contract, session, onSettled }) => {
   const [quote, setQuote] = useState(null);
@@ -36,7 +36,7 @@ export const SettlementModal = ({ isOpen, onClose, contract, session, onSettled 
   const fetchQuote = async () => {
     setLoadingQuote(true);
     try {
-      const res = await axios.get(`${API}/backoffice/contracts/${contract.upya_id || contract.contract_number}/settlement-quote?tenantId=${session?.tenantId}`);
+      const res = await api.get(`/backoffice/contracts/${contract.upya_id || contract.contract_number}/settlement-quote?tenantId=${session?.tenantId}`);
       setQuote(res.data);
     } catch (e) {
       alert('Error al cotizar el finiquito: ' + (e.response?.data?.error || e.message));
@@ -58,7 +58,7 @@ export const SettlementModal = ({ isOpen, onClose, contract, session, onSettled 
     }
     setSubmitting(true);
     try {
-      const res = await axios.post(`${API}/backoffice/contracts/${contract.upya_id || contract.contract_number}/settle`, {
+      const res = await api.post(`/backoffice/contracts/${contract.upya_id || contract.contract_number}/settle`, {
         tenantId: session?.tenantId,
         userId: session?.id,
         orgId: session?.scope?.orgId,

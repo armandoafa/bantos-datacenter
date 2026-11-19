@@ -1,11 +1,11 @@
 import { useState, useEffect } from 'react';
 import { CreditCard, X, Printer } from 'lucide-react';
 import { motion } from 'framer-motion';
-import axios from 'axios';
 import { API } from '../../api/config';
 import { PaymentFormContent } from './PaymentFormContent';
 import { ACCEPTED_STATUSES, FINAL_STATUSES, normalizeMethod } from './paymentStatus';
 import { t } from '../../shared/t';
+import { api } from '../../api/http.js';
 
 export const PaymentModal = ({ isOpen, onClose, payment, onSave, clients, contracts, session, products, inventory, deals, onOpenClientModal, onSaveContract, globalSettings }) => {
   const [formData, setFormData] = useState({
@@ -39,7 +39,7 @@ export const PaymentModal = ({ isOpen, onClose, payment, onSave, clients, contra
         });
         const fetchQuote = async () => {
           try {
-            const res = await axios.get(`${API}/backoffice/contracts/${payment.contract_id}/settlement-quote?tenantId=${session?.tenantId}`);
+            const res = await api.get(`/backoffice/contracts/${payment.contract_id}/settlement-quote?tenantId=${session?.tenantId}`);
             setFormData(prev => ({ ...prev, amount: res.data.remaining_balance || 0 }));
           } catch (e) {
             console.error('Error fetching quote for finiquito', e);

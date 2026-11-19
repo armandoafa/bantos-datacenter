@@ -1,10 +1,10 @@
 import { useState, useEffect, useCallback } from 'react';
 import { Box, Smartphone, ShieldCheck, RefreshCw, Edit, Upload, AlertCircle, CheckCircle2, Camera } from 'lucide-react';
-import axios from 'axios';
 import { API } from '../../api/config';
 import { MobileSignaturePad } from './MobileSignaturePad';
 import { compressImageFile } from './compressImageFile';
 import { t } from '../../shared/t';
+import { api } from '../../api/http.js';
 
 export const MobileDocScannerView = ({ sessionId, mode }) => {
   const [sessionData, setSessionData] = useState(null);
@@ -15,7 +15,7 @@ export const MobileDocScannerView = ({ sessionId, mode }) => {
 
   const fetchSession = useCallback(async () => {
     try {
-      const res = await axios.get(`${API}/backoffice/scan-session/${sessionId}`);
+      const res = await api.get(`/backoffice/scan-session/${sessionId}`);
       if (res.data.success) {
         setSessionData(res.data.session);
         setError(null);
@@ -41,7 +41,7 @@ export const MobileDocScannerView = ({ sessionId, mode }) => {
     try {
       const compressedBase64 = await compressImageFile(file, 1280, 1280, 0.75);
 
-      await axios.post(`${API}/backoffice/scan-session/${sessionId}/upload`, {
+      await api.post(`/backoffice/scan-session/${sessionId}/upload`, {
         field,
         image: compressedBase64
       });
@@ -205,7 +205,7 @@ export const MobileDocScannerView = ({ sessionId, mode }) => {
                       setUploadingField('signature');
                       setSuccessMsg('');
                       try {
-                        await axios.post(`${API}/backoffice/scan-session/${sessionId}/upload`, {
+                        await api.post(`/backoffice/scan-session/${sessionId}/upload`, {
                           field: 'signature',
                           image: base64
                         });

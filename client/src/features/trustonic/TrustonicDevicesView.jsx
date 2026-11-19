@@ -1,11 +1,11 @@
 import { useState, useEffect } from 'react';
 import { Search, RefreshCw, Edit, X, MessageSquare, Eye, MoreVertical, Lock, Unlock, Ban, CheckCircle2, Bell, KeyRound } from 'lucide-react';
-import axios from 'axios';
 import { API } from '../../api/config';
 import { TrustonicActionModal } from './TrustonicActionModal';
 import { t } from '../../shared/t';
 import { PageHeader } from '../../shared/ui/PageHeader';
 import { Table } from '../../shared/ui/Table';
+import { api } from '../../api/http.js';
 
 export const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit, onCreate, session, onRefresh }) => {
   const { devices = [], summary = [] } = data;
@@ -46,7 +46,7 @@ export const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit,
     setExecutingAction(true);
     try {
       const payload = { ...actionData, tenantId: session?.tenantId };
-      const res = await axios.post(`${API}/backoffice/trustonic-actions`, payload);
+      const res = await api.post(`/backoffice/trustonic-actions`, payload);
       if (res.data.success) {
         alert(`✅ Acción "${actionData.action.toUpperCase()}" ejecutada exitosamente para IMEI ${actionData.imei}`);
         setActionModalState({ open: false, device: null, actionType: null });

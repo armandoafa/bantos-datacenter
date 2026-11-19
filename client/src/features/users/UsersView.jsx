@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { Plus, Store, Edit, X, Trash2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import axios from 'axios';
 import { API } from '../../api/config';
 import { t } from '../../shared/t';
 import { PageHeader } from '../../shared/ui/PageHeader';
 import { Table } from '../../shared/ui/Table';
+import { api } from '../../api/http.js';
 
 export const UsersView = ({ users, structure, session, refreshData }) => {
   const [modalOpen, setModalOpen] = useState(false);
@@ -67,9 +67,9 @@ export const UsersView = ({ users, structure, session, refreshData }) => {
 
     try {
       if (editingUser?.id) {
-        await axios.put(`${API}/backoffice/users/${editingUser.id}`, payload);
+        await api.put(`/backoffice/users/${editingUser.id}`, payload);
       } else {
-        await axios.post(`${API}/backoffice/users`, payload);
+        await api.post(`/backoffice/users`, payload);
       }
       setModalOpen(false);
       refreshData();
@@ -82,7 +82,7 @@ export const UsersView = ({ users, structure, session, refreshData }) => {
     if(!confirm(`¿Seguro que deseas eliminar al usuario ${name}?`)) return;
     const tenantId = session?.tenantId || session?.tenant_id || localStorage.getItem('tenantId');
     try {
-      await axios.delete(`${API}/backoffice/users/${id}?tenantId=${tenantId}`);
+      await api.delete(`/backoffice/users/${id}?tenantId=${tenantId}`);
       refreshData();
     } catch (err) {
       alert('Error eliminando usuario: ' + (err.response?.data?.error || err.message));

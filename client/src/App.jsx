@@ -39,6 +39,7 @@ import { ViewErrorBoundary } from './shared/ViewErrorBoundary';
 import { t } from './shared/t';
 import { LangSwitch } from './shared/ui/LangSwitch';
 import { PlaceholderView } from './shared/ui/PlaceholderView';
+import { api } from './api/http.js';
 
 if (typeof window !== 'undefined') {
   if (window.location.search.includes('3ds=done')) {
@@ -108,7 +109,7 @@ const App = () => {
 
   const fetchGlobalSettings = useCallback(async (tenantId) => {
     try {
-      const res = await axios.get(`${API}/backoffice/settings?tenantId=${tenantId}`);
+      const res = await api.get(`/backoffice/settings?tenantId=${tenantId}`);
       if (res.data) {
         setWhitelabel({
           whitelabel_name: res.data.whitelabel_name || '',
@@ -170,21 +171,21 @@ const App = () => {
         } 
       };
       const [sumRes, cliRes, conRes, invRes, payRes, proRes, ppRes, orgRes, actRes, dcRes, audRes, truRes, truLogRes, usrRes, dftRes] = await Promise.allSettled([
-        axios.get(`${API}/backoffice/summary`, config),
-        axios.get(`${API}/backoffice/clients`, config),
-        axios.get(`${API}/backoffice/contracts`, config),
-        axios.get(`${API}/backoffice/inventory`, config),
-        axios.get(`${API}/backoffice/payments`, config),
-        axios.get(`${API}/backoffice/products`, config),
-        axios.get(`${API}/backoffice/payment-plans`, config),
-        axios.get(`${API}/backoffice/org-structure`, config),
-        axios.get(`${API}/backoffice/actions`, config),
-        axios.get(`${API}/backoffice/data-collections`, config),
-        axios.get(`${API}/backoffice/audit`, config),
-        axios.get(`${API}/backoffice/trustonic-devices`, config),
-        axios.get(`${API}/backoffice/trustonic-logs`, config),
-        axios.get(`${API}/backoffice/users`, config),
-        axios.get(`${API}/backoffice/drafts`, config)
+        api.get(`/backoffice/summary`, config),
+        api.get(`/backoffice/clients`, config),
+        api.get(`/backoffice/contracts`, config),
+        api.get(`/backoffice/inventory`, config),
+        api.get(`/backoffice/payments`, config),
+        api.get(`/backoffice/products`, config),
+        api.get(`/backoffice/payment-plans`, config),
+        api.get(`/backoffice/org-structure`, config),
+        api.get(`/backoffice/actions`, config),
+        api.get(`/backoffice/data-collections`, config),
+        api.get(`/backoffice/audit`, config),
+        api.get(`/backoffice/trustonic-devices`, config),
+        api.get(`/backoffice/trustonic-logs`, config),
+        api.get(`/backoffice/users`, config),
+        api.get(`/backoffice/drafts`, config)
       ]);
       if (sumRes.status === 'fulfilled') setSummary(sumRes.value.data);
       if (dftRes && dftRes.status === 'fulfilled') {
@@ -216,10 +217,6 @@ const App = () => {
   }, [session, activeScope]);
   useEffect(() => {
     const reqInterceptor = axios.interceptors.request.use(config => {
-      try {
-        const tk = JSON.parse(localStorage.getItem('bantos_session') || 'null')?.token;
-        if (tk && !config.headers?.Authorization) { config.headers = config.headers || {}; config.headers.Authorization = `Bearer ${tk}`; }
-      } catch (_) { /* sin token */ }
       if (session && config.method !== 'get') {
         config.headers = config.headers || {};
         if (session.username) config.headers['X-Actor-Username'] = session.username;
@@ -246,7 +243,7 @@ const App = () => {
         clearTimeout(auditTimer);
         auditTimer = setTimeout(async () => {
           try {
-            const r = await axios.get(`${API}/backoffice/audit`, { params: {
+            const r = await api.get(`/backoffice/audit`, { params: {
               tenantId: session.tenantId,
               userId: activeScope?.userId || session?.id,
               role: session?.role,
@@ -257,25 +254,6 @@ const App = () => {
         }, 600);
       }
       return response;
-    }, async error => {
-      const orig = error.config;
-      const code = error.response?.data?.code;
-      if (error.response?.status === 401 && (code === 'TOKEN_EXPIRED' || code === 'TOKEN_INVALID') && orig && !orig._retried && !String(orig.url || '').includes('/auth/refresh')) {
-        orig._retried = true;
-        try {
-          const cur = JSON.parse(localStorage.getItem('bantos_session') || 'null');
-          if (!cur?.refreshToken) throw new Error('sin refresh');
-          const r = await axios.post(`${API}/auth/refresh`, { refreshToken: cur.refreshToken });
-          const ns = { ...cur, token: r.data.token, refreshToken: r.data.refreshToken };
-          localStorage.setItem('bantos_session', JSON.stringify(ns));
-          orig.headers = { ...(orig.headers || {}), Authorization: `Bearer ${ns.token}` };
-          return axios(orig);
-        } catch (_) {
-          localStorage.removeItem('bantos_session');
-          window.location.reload();
-        }
-      }
-      return Promise.reject(error);
     });
     return () => {
       axios.interceptors.request.eject(reqInterceptor);
@@ -312,7 +290,7 @@ const App = () => {
     const sn = imeiValue || window.prompt(`Ingrese el IMEI para ${productName}:`);
     if (!sn) return;
     try {
-      await axios.post(`${API}/backoffice/inventory`, { tenantId: session.tenantId, serialNumber: sn, model: productName, variant: variantValue, status: 'UNASSIGNED' });
+      await api.post(`/backoffice/inventory`, { tenantId: session.tenantId, serialNumber: sn, model: productName, variant: variantValue, status: 'UNASSIGNED' });
       await refreshData();
     } catch (e) {
       throw new Error(e.response?.data?.error || e.message);
@@ -322,7 +300,7 @@ const App = () => {
   const handleEditInventory = async (inventoryItem, newImeiValue, newVariantValue) => {
     if (!inventoryItem || !newImeiValue) return;
     try {
-      await axios.put(`${API}/backoffice/inventory/${inventoryItem.id || inventoryItem.upya_id}`, {
+      await api.put(`/backoffice/inventory/${inventoryItem.id || inventoryItem.upya_id}`, {
         tenantId: session.tenantId,
         serialNumber: newImeiValue,
         model: inventoryItem.model,
@@ -338,7 +316,7 @@ const App = () => {
   const handleSync = async () => {
     setSyncing(true);
     try {
-      const res = await axios.post(`${API}/sync/bootstrap`, { 
+      const res = await api.post(`/sync/bootstrap`, { 
         tenantId: session.tenantId
       });
       await refreshData();
@@ -353,7 +331,7 @@ const App = () => {
   const handleSyncTrustonic = async () => {
     setSyncingTrustonic(true);
     try {
-      const res = await axios.post(`${API}/sync/trustonic`, { 
+      const res = await api.post(`/sync/trustonic`, { 
         tenantId: session.tenantId
       });
       await refreshData();
@@ -368,7 +346,7 @@ const App = () => {
   const handleSyncTrustonicLogs = async () => {
     setSyncingTrustonicLogs(true);
     try {
-      const res = await axios.post(`${API}/sync/trustonic-logs`, { tenantId: session.tenantId });
+      const res = await api.post(`/sync/trustonic-logs`, { tenantId: session.tenantId });
       if (res.data.success) {
         await refreshData();
         alert(`✅ Auditoría actualizada (${res.data.source})\n• Equipos procesados: ${res.data.count}`);
@@ -398,7 +376,7 @@ const App = () => {
           userId: session.id,
           orgId: session.scope?.orgId
         };
-        const cRes = await axios.post(`${API}/backoffice/contracts`, contractPayload);
+        const cRes = await api.post(`/backoffice/contracts`, contractPayload);
         if (cRes.data && cRes.data.id) {
           finalContractId = cRes.data.id;
         }
@@ -414,13 +392,13 @@ const App = () => {
           amount: paymentData.amount, method: paymentData.method, notes: 'Finiquito procesado',
           imei: payload.imei
         };
-        const res = await axios.post(`${API}/backoffice/contracts/${finalContractId}/settle`, settlePayload);
+        const res = await api.post(`/backoffice/contracts/${finalContractId}/settle`, settlePayload);
         savedItem = { ...paymentData, id: res.data.payment_id, status: 'COMPLETED' };
       } else {
         if (paymentIdToUpdate) {
-          await axios.put(`${API}/backoffice/payments/${paymentIdToUpdate}`, payload);
+          await api.put(`/backoffice/payments/${paymentIdToUpdate}`, payload);
         } else {
-          const res = await axios.post(`${API}/backoffice/payments`, payload);
+          const res = await api.post(`/backoffice/payments`, payload);
           if (res.data && res.data.id) {
             savedItem = { ...paymentData, id: res.data.id };
           }
@@ -447,11 +425,11 @@ const App = () => {
         fd.append('tenantId', tenantId);
         fd.append('userId', session.id);
         if (session.scope?.orgId) fd.append('orgId', session.scope.orgId);
-        res = await axios.post(`${API}/backoffice/contracts/import-and-sign`, fd, {
+        res = await api.post(`/backoffice/contracts/import-and-sign`, fd, {
           headers: { 'Content-Type': 'multipart/form-data' }
         });
       } else if (mode === 'generate') { // Generate from form
-        res = await axios.post(`${API}/backoffice/contracts/generate-and-sign`, { 
+        res = await api.post(`/backoffice/contracts/generate-and-sign`, { 
           contractData, 
           signatureData: contractData.signatureData, 
           tenantId, 
@@ -461,9 +439,9 @@ const App = () => {
       } else {
         const payload = { ...contractData, tenantId, userId: session.id, orgId: session.scope?.orgId };
         if (id) {
-          res = await axios.put(`${API}/backoffice/contracts/${id}`, payload);
+          res = await api.put(`/backoffice/contracts/${id}`, payload);
         } else {
-          res = await axios.post(`${API}/backoffice/contracts`, payload);
+          res = await api.post(`/backoffice/contracts`, payload);
         }
       }
       setModalState({ type: null, open: false, item: null });
@@ -477,7 +455,7 @@ const App = () => {
   const handleSaveSignature = async (signatureData) => {
     try {
       const id = modalState.item?.upya_id || modalState.item?.contract_number;
-      await axios.post(`${API}/backoffice/contracts/${id}/sign`, { signatureData, tenantId: session.tenantId });
+      await api.post(`/backoffice/contracts/${id}/sign`, { signatureData, tenantId: session.tenantId });
       setModalState({ type: null, open: false, item: null });
       await refreshData();
       alert('✅ Contrato firmado exitosamente');
@@ -489,8 +467,8 @@ const App = () => {
   const handleSaveProduct = async (productData) => {
     try {
       const payload = { username: session.username, productData, tenantId: session.tenantId };
-      if (modalState.item) await axios.put(`${API}/backoffice/products/${modalState.item.upya_id}`, payload);
-      else await axios.post(`${API}/backoffice/products`, payload);
+      if (modalState.item) await api.put(`/backoffice/products/${modalState.item.upya_id}`, payload);
+      else await api.post(`/backoffice/products`, payload);
       setModalState({ type: null, open: false, item: null });
       await refreshData();
     } catch (e) { alert(e.message); }
@@ -499,7 +477,7 @@ const App = () => {
   const handleDeleteProduct = async (product) => {
     if (!window.confirm(`¿Estás seguro de que deseas eliminar el producto ${product.name}?`)) return;
     try {
-      await axios.delete(`${API}/backoffice/products/${product.upya_id}?tenantId=${session.tenantId}`);
+      await api.delete(`/backoffice/products/${product.upya_id}?tenantId=${session.tenantId}`);
       refreshData();
     } catch (e) { alert(e.response?.data?.error || e.message); }
   };
@@ -507,8 +485,8 @@ const App = () => {
   const handleSaveTerm = async (planData) => {
     try {
       const payload = { planData, tenantId: session.tenantId };
-      if (modalState.item) await axios.put(`${API}/backoffice/payment-plans/${modalState.item.upya_id}`, payload);
-      else await axios.post(`${API}/backoffice/payment-plans`, payload);
+      if (modalState.item) await api.put(`/backoffice/payment-plans/${modalState.item.upya_id}`, payload);
+      else await api.post(`/backoffice/payment-plans`, payload);
       setModalState({ type: null, open: false, item: null });
       refreshData();
     } catch (e) { alert(e.message); }
@@ -517,7 +495,7 @@ const App = () => {
   const handleDeleteTerm = async (term) => {
     if (!window.confirm(`¿Estás seguro de que deseas eliminar el término ${term.name}?`)) return;
     try {
-      await axios.delete(`${API}/backoffice/payment-plans/${term.upya_id}?tenantId=${session.tenantId}`);
+      await api.delete(`/backoffice/payment-plans/${term.upya_id}?tenantId=${session.tenantId}`);
       refreshData();
     } catch (e) { alert(e.response?.data?.error || e.message); }
   };
@@ -525,8 +503,8 @@ const App = () => {
   const handleSaveCollection = async (collectionData) => {
     try {
       const payload = { username: session.username, collectionData, tenantId: session.tenantId };
-      if (modalState.item) await axios.put(`${API}/backoffice/data-collections/${modalState.item.upya_id}`, payload);
-      else await axios.post(`${API}/backoffice/data-collections`, payload);
+      if (modalState.item) await api.put(`/backoffice/data-collections/${modalState.item.upya_id}`, payload);
+      else await api.post(`/backoffice/data-collections`, payload);
       setModalState({ type: null, open: false, item: null });
       refreshData();
     } catch (e) { alert(e.message); }
@@ -536,9 +514,9 @@ const App = () => {
     try {
       const payload = { ...formData, tenantId: session.tenantId };
       if (modalState.item) {
-        await axios.put(`${API}/backoffice/actions/${modalState.item.upya_id}`, payload);
+        await api.put(`/backoffice/actions/${modalState.item.upya_id}`, payload);
       } else {
-        await axios.post(`${API}/backoffice/actions`, payload);
+        await api.post(`/backoffice/actions`, payload);
       }
       refreshData();
     } catch (e) {
@@ -551,9 +529,9 @@ const App = () => {
     try {
       const payload = { ...deviceData, tenantId: session.tenantId };
       if (modalState.item) {
-        await axios.put(`${API}/backoffice/trustonic-devices/${modalState.item.imei1}`, payload);
+        await api.put(`/backoffice/trustonic-devices/${modalState.item.imei1}`, payload);
       } else {
-        await axios.post(`${API}/backoffice/trustonic-devices`, payload);
+        await api.post(`/backoffice/trustonic-devices`, payload);
       }
       setModalState({ type: null, open: false, item: null });
       refreshData();
@@ -566,9 +544,9 @@ const App = () => {
     try {
       const clientId = clientData.upya_id || clientData.id;
       if (clientId) {
-        await axios.put(`${API}/backoffice/clients/${clientId}`, { ...clientData, tenantId: session.tenantId });
+        await api.put(`/backoffice/clients/${clientId}`, { ...clientData, tenantId: session.tenantId });
       } else {
-        await axios.post(`${API}/backoffice/clients`, { ...clientData, tenantId: session.tenantId });
+        await api.post(`/backoffice/clients`, { ...clientData, tenantId: session.tenantId });
       }
       setModalState({ type: null, open: false, item: null });
       refreshData();
@@ -579,7 +557,7 @@ const App = () => {
 
   const handleGenerateWallet = async (clientId) => {
     try {
-      const res = await axios.post(`${API}/backoffice/clients/${clientId}/wallet`, { tenantId: session.tenantId });
+      const res = await api.post(`/backoffice/clients/${clientId}/wallet`, { tenantId: session.tenantId });
       if (res.data.success) {
         alert(`✅ Wallet generada exitosamente\nCLABE: ${res.data.clabe || 'Pendiente'}`);
         await refreshData();
@@ -691,12 +669,12 @@ const App = () => {
                     setLoginError('');
                     setLoginLoading(true);
                     try {
-                      const res = await axios.post(`${API}/backoffice/auth`, { username: u, password: p, tenantId: tid });
+                      const res = await api.post(`/backoffice/auth`, { username: u, password: p, tenantId: tid });
                       if (res.data.success) {
                         if (res.data.user?.role === 'superadmin') {
                           // SuperAdmin: cargar lista de tenants y avanzar al selector
                           setLoginCredentials({ username: u, password: p });
-                          const tenantsRes = await axios.get(`${API}/backoffice/tenant-list`);
+                          const tenantsRes = await api.get(`/backoffice/tenant-list`);
                           setAvailableTenants(tenantsRes.data || []);
                           setSelectedTenantId(tid); // Pre-seleccionar el tenant escrito
                           setLoginStep('tenant-select');
@@ -744,7 +722,7 @@ const App = () => {
                     setLoginLoading(true);
                     setLoginError('');
                     try {
-                      const res = await axios.post(`${API}/backoffice/auth`, {
+                      const res = await api.post(`/backoffice/auth`, {
                         username: loginCredentials.username,
                         password: loginCredentials.password,
                         tenantId: selectedTenantId
@@ -790,7 +768,7 @@ const App = () => {
               const tid = document.getElementById('reg_tid').value;
               if (!u || !p || !tid) return alert('Usuario, Contraseña y Tenant ID son requeridos');
               try {
-                await axios.post(`${API}/auth/register`, { username: u, email: e_mail, password: p, contactName: cn, companyName: co, phone: ph, tenantId: tid });
+                await api.post(`/auth/register`, { username: u, email: e_mail, password: p, contactName: cn, companyName: co, phone: ph, tenantId: tid });
                 alert('Registro exitoso. Ahora puedes iniciar sesión.');
                 setIsRegistering(false);
               } catch (err) { alert('Error en el registro'); }
@@ -1079,7 +1057,7 @@ const App = () => {
                   onSavePayment={handleSavePayment}
                   onSaveDraft={async (updatedData) => {
                     try {
-                      await axios.post(`${API}/backoffice/drafts`, {
+                      await api.post(`/backoffice/drafts`, {
                         id: updatedData.id,
                         tenant_id: session.tenant_id || session.tenantId,
                         created_by_user_id: session.id,
@@ -1098,7 +1076,7 @@ const App = () => {
                   }}
                   onDeleteDraft={async (id) => {
                     try {
-                      await axios.delete(`${API}/backoffice/drafts/${id}?tenantId=${session.tenant_id || session.tenantId}`);
+                      await api.delete(`/backoffice/drafts/${id}?tenantId=${session.tenant_id || session.tenantId}`);
                       refreshData();
                     } catch(e) {
                       console.error("Error deleting draft:", e);

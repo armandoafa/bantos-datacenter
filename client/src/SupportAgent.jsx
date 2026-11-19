@@ -1,9 +1,9 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { MessageSquare, X, Send, Bot, User, Sparkles, Trash2 } from 'lucide-react';
-import axios from 'axios';
 
 import i18n from './i18n';
+import { api } from './api/http.js';
 const t = (k, o) => i18n.t(k, o);
 
 const API = import.meta.env.VITE_API_URL || '/datacenter-api';
@@ -44,7 +44,7 @@ const SupportAgent = () => {
     setLoading(true);
 
     try {
-      const res = await axios.post(`${API}/support/chat`, {
+      const res = await api.post(`/support/chat`, {
         messages: [...messages, userMessage],
         tenantId: tenantId
       });

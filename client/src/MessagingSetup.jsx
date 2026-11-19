@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import axios from 'axios';
 import { Mail, Plus, X, Edit, Trash2, Image as ImageIcon } from 'lucide-react';
 import { motion } from 'framer-motion';
 
 import i18n from './i18n';
+import { api } from './api/http.js';
 const t = (k, o) => i18n.t(k, o);
 
 const API = import.meta.env.VITE_API_URL || (window.location.hostname === 'localhost' ? 'http://localhost:4000/api' : '/datacenter-api');
@@ -23,7 +23,7 @@ export default function MessagingSetup({ session }) {
   
   const fetchTemplates = async () => {
     try {
-      const res = await axios.get(`${API}/backoffice/message-templates?tenantId=${session.tenantId}&module=${moduleFilter}`);
+      const res = await api.get(`/backoffice/message-templates?tenantId=${session.tenantId}&module=${moduleFilter}`);
       setTemplates(res.data);
     } catch (e) {
       console.error(e);
@@ -47,7 +47,7 @@ export default function MessagingSetup({ session }) {
   const handleDelete = async (id) => {
     if (!window.confirm('¿Eliminar esta plantilla?')) return;
     try {
-      await axios.delete(`${API}/backoffice/message-templates/${id}?tenantId=${session.tenantId}`);
+      await api.delete(`/backoffice/message-templates/${id}?tenantId=${session.tenantId}`);
       fetchTemplates();
     } catch (e) {
       alert(e.message);
@@ -174,9 +174,9 @@ function MessageTemplateModal({ isOpen, onClose, template, session, onSave }) {
     try {
       const payload = { ...formData, tenantId: session.tenantId };
       if (formData.id) {
-        await axios.put(`${API}/backoffice/message-templates/${formData.id}`, payload);
+        await api.put(`/backoffice/message-templates/${formData.id}`, payload);
       } else {
-        await axios.post(`${API}/backoffice/message-templates`, payload);
+        await api.post(`/backoffice/message-templates`, payload);
       }
       onSave();
       onClose();

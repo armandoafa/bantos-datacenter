@@ -4,6 +4,7 @@ import axios from 'axios';
 import { API } from '../../api/config';
 import { t } from '../../shared/t';
 import { PageHeader } from '../../shared/ui/PageHeader';
+import { api } from '../../api/http.js';
 
 export const TransferenciasView = ({ stores, inventory, session, refreshData, users, products }) => {
   const [transfers, setTransfers] = useState([]);
@@ -63,7 +64,7 @@ export const TransferenciasView = ({ stores, inventory, session, refreshData, us
     if (!destStoreId) return alert('Seleccione tienda destino');
     if (selectedItems.length === 0) return alert('Seleccione al menos un dispositivo');
     try {
-      await axios.post(`${API}/backoffice/inventory/transfer`, {
+      await api.post(`/backoffice/inventory/transfer`, {
         tenantId: session.tenantId,
         originStoreId,
         destStoreId,
@@ -83,7 +84,7 @@ export const TransferenciasView = ({ stores, inventory, session, refreshData, us
   const handleRevert = async (id) => {
     if (!window.confirm('¿Está seguro de revertir esta transferencia? Los dispositivos volverán a la tienda de origen.')) return;
     try {
-      await axios.post(`${API}/backoffice/inventory/transfers/${id}/revert`, {
+      await api.post(`/backoffice/inventory/transfers/${id}/revert`, {
         tenantId: session.tenantId,
         userId: session.id || session.userId
       });

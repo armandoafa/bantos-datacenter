@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import axios from 'axios';
 import { Settings, Save, Mail, Server, Lock, User, Monitor, Image as ImageIcon, ShieldCheck } from 'lucide-react';
 import { motion } from 'framer-motion';
 
 import i18n from './i18n';
+import { api } from './api/http.js';
 const t = (k, o) => i18n.t(k, o);
 
 const API = import.meta.env.VITE_API_URL || (window.location.hostname === 'localhost' ? 'http://localhost:4000/api' : '/datacenter-api');
@@ -37,7 +37,7 @@ export default function ConfigSetup({ session }) {
 
   const fetchSettings = async () => {
     try {
-      const res = await axios.get(`${API}/backoffice/settings?tenantId=${session.tenantId}`);
+      const res = await api.get(`/backoffice/settings?tenantId=${session.tenantId}`);
       if (res.data) {
         setFormData({
           smtp_host: res.data.smtp_host || '',
@@ -66,7 +66,7 @@ export default function ConfigSetup({ session }) {
   // La API solo responde a admin del tenant o usuario global (403 => se oculta la tarjeta)
   const fetchTrustonicKey = async () => {
     try {
-      const res = await axios.get(`${API}/backoffice/settings/trustonic?tenantId=${session.tenantId}`, actorHdr());
+      const res = await api.get(`/backoffice/settings/trustonic?tenantId=${session.tenantId}`, actorHdr());
       setTkey(t => ({ ...t, allowed: true, configured: !!res.data.configured, last4: res.data.last4, updatedAt: res.data.updatedAt, updatedBy: res.data.updatedBy, source: res.data.source }));
     } catch (e) {
       setTkey(t => ({ ...t, allowed: false }));
@@ -76,7 +76,7 @@ export default function ConfigSetup({ session }) {
   const handleSaveTrustonicKey = async () => {
     setTkey(t => ({ ...t, busy: true, msg: '' }));
     try {
-      await axios.put(`${API}/backoffice/settings/trustonic`, { tenantId: session.tenantId, apiKey: tkey.input.trim() }, actorHdr());
+      await api.put(`/backoffice/settings/trustonic`, { tenantId: session.tenantId, apiKey: tkey.input.trim() }, actorHdr());
       await fetchTrustonicKey();
       setTkey(t => ({ ...t, input: '', busy: false, ok: true, msg: 'API Key validada y guardada correctamente.' }));
     } catch (e) {
@@ -87,7 +87,7 @@ export default function ConfigSetup({ session }) {
   const handleTestTrustonicKey = async () => {
     setTkey(t => ({ ...t, busy: true, msg: '' }));
     try {
-      await axios.post(`${API}/backoffice/settings/trustonic/test`, { tenantId: session.tenantId }, actorHdr());
+      await api.post(`/backoffice/settings/trustonic/test`, { tenantId: session.tenantId }, actorHdr());
       setTkey(t => ({ ...t, busy: false, ok: true, msg: 'Conexión con Trustonic exitosa.' }));
     } catch (e) {
       setTkey(t => ({ ...t, busy: false, ok: false, msg: e.response?.data?.error || e.message }));
@@ -98,7 +98,7 @@ export default function ConfigSetup({ session }) {
     if (!window.confirm('¿Eliminar la API Key de Trustonic de este tenant? Las acciones sobre dispositivos dejarán de funcionar hasta registrar otra.')) return;
     setTkey(t => ({ ...t, busy: true, msg: '' }));
     try {
-      await axios.delete(`${API}/backoffice/settings/trustonic?tenantId=${session.tenantId}`, actorHdr());
+      await api.delete(`/backoffice/settings/trustonic?tenantId=${session.tenantId}`, actorHdr());
       await fetchTrustonicKey();
       setTkey(t => ({ ...t, busy: false, ok: true, msg: 'API Key eliminada.' }));
     } catch (e) {
@@ -110,7 +110,7 @@ export default function ConfigSetup({ session }) {
     setLoading(true);
     setSuccessMsg('');
     try {
-      await axios.post(`${API}/backoffice/settings`, {
+      await api.post(`/backoffice/settings`, {
         tenantId: session.tenantId,
         ...whitelabelData
       });
@@ -129,7 +129,7 @@ export default function ConfigSetup({ session }) {
     setLoading(true);
     setSuccessMsg('');
     try {
-      await axios.post(`${API}/backoffice/settings`, {
+      await api.post(`/backoffice/settings`, {
         tenantId: session.tenantId,
         ...saleConfigData
       });
@@ -147,7 +147,7 @@ export default function ConfigSetup({ session }) {
     setLoading(true);
     setSuccessMsg('');
     try {
-      await axios.post(`${API}/backoffice/settings`, {
+      await api.post(`/backoffice/settings`, {
         tenantId: session.tenantId,
         ...formData
       });

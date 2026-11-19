@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { Users, Search, RefreshCw, Trash2, ClipboardCheck, Eye } from 'lucide-react';
-import axios from 'axios';
 import { API } from '../../api/config';
 import { t } from '../../shared/t';
 import { PageHeader } from '../../shared/ui/PageHeader';
+import { api } from '../../api/http.js';
 
 export const ActionsView = ({ onNavigate, incompleteActions = [], session, onRefresh }) => {
   const [filters, setFilters] = useState({
@@ -150,7 +150,7 @@ export const ActionsView = ({ onNavigate, incompleteActions = [], session, onRef
                         <button title={t('Eliminar registro')} onClick={async () => {
                           if (!window.confirm(`¿Eliminar el registro de venta de "${item.clientName || 'sin nombre'}"? Esta acción no se puede deshacer.`)) return;
                           try {
-                            await axios.delete(`${API}/backoffice/drafts/${item.db_id || item.id}?tenantId=${session?.tenant_id || session?.tenantId}`);
+                            await api.delete(`/backoffice/drafts/${item.db_id || item.id}?tenantId=${session?.tenant_id || session?.tenantId}`);
                             if (onRefresh) await onRefresh();
                           } catch (err) { alert('No se pudo eliminar: ' + (err.response?.data?.error || err.message)); }
                         }} className="p-2.5 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-xl transition-colors">

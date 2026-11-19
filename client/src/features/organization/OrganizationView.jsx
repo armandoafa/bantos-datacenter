@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { Plus, Building2, X } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import axios from 'axios';
 import { API } from '../../api/config';
 import { OrgTreeNode } from './OrgTreeNode';
 import { t } from '../../shared/t';
 import { PageHeader } from '../../shared/ui/PageHeader';
+import { api } from '../../api/http.js';
 
 export const OrganizationView = ({ structure, session, refreshData, users = [] }) => {
   const [modalOpen, setModalOpen] = useState(false);
@@ -29,9 +29,9 @@ export const OrganizationView = ({ structure, session, refreshData, users = [] }
 
     try {
       if (editingNode?.id) {
-        await axios.put(`${API}/backoffice/org-structure/${editingNode.id}`, payload);
+        await api.put(`/backoffice/org-structure/${editingNode.id}`, payload);
       } else {
-        await axios.post(`${API}/backoffice/org-structure`, payload);
+        await api.post(`/backoffice/org-structure`, payload);
       }
       setModalOpen(false);
       refreshData();
@@ -42,7 +42,7 @@ export const OrganizationView = ({ structure, session, refreshData, users = [] }
 
   const handleDelete = async (id) => {
     try {
-      await axios.delete(`${API}/backoffice/org-structure/${id}?tenantId=${session.tenantId}`);
+      await api.delete(`/backoffice/org-structure/${id}?tenantId=${session.tenantId}`);
       refreshData();
     } catch (err) {
       alert('Error eliminando el nodo: ' + (err.response?.data?.error || err.message));

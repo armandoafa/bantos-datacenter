@@ -1,8 +1,8 @@
 import { useState, useEffect } from 'react';
 import { Lock, ArrowRight } from 'lucide-react';
-import axios from 'axios';
 import { API } from '../../api/config';
 import { t } from '../../shared/t';
+import { api } from '../../api/http.js';
 
 export const DynamicoreIframeContainer = ({ amount, clientId, isRecurring, recurringDates, recurringFrequency, onSuccess, onError, onLoading, iframeId = 'dynamicore-iframe', initialClientData = null, onBeforeTransaction, isSettlement = false, discountAmount = 0, tenantId = 'c-romel', imei = null }) => {
   const dynamicorePublicKey = import.meta.env.VITE_DYNAMICORE_PUBLIC_KEY || 'REEMPLAZAR_PUBLIC_KEY';
@@ -44,7 +44,7 @@ export const DynamicoreIframeContainer = ({ amount, clientId, isRecurring, recur
       
       console.info(`[DYNAMICORE - Paso 1] Creando cliente (recurrent: ${isRecurring})...`, payload);
       
-      const res = await axios.post(`${API}/webview/card-payments/create-customer`, payload);
+      const res = await api.post(`/webview/card-payments/create-customer`, payload);
       
       console.info(`[DYNAMICORE - Paso 1] Respuesta cliente creado:`, res.data);
 
@@ -91,7 +91,7 @@ export const DynamicoreIframeContainer = ({ amount, clientId, isRecurring, recur
       attempts++;
       try {
         console.log(`[Webhook Polling] Consultando estatus de transacción: ${transactionId} (Intento ${attempts})`);
-        const resStatus = await axios.get(`${API}/backoffice/payments/${transactionId}/status?tenantId=${tenantId}`);
+        const resStatus = await api.get(`/backoffice/payments/${transactionId}/status?tenantId=${tenantId}`);
         const currentStatus = resStatus.data.status?.toUpperCase();
         console.log(`[Webhook Polling] Estatus obtenido: ${currentStatus}`);
         
@@ -130,7 +130,7 @@ export const DynamicoreIframeContainer = ({ amount, clientId, isRecurring, recur
       };
       console.info(`[DYNAMICORE - Paso 3] Asignando token al cliente (is_recurrent: ${isRecurring})...`, assignPayload);
       
-      const res1 = await axios.post(`${API}/webview/card-payments/assign-card`, assignPayload);
+      const res1 = await api.post(`/webview/card-payments/assign-card`, assignPayload);
       const paymentMethodId = res1.data.payment_method_id || tokenId;
       
       console.info(`[DYNAMICORE - Paso 3] Asignación completada. Payment Method ID: ${paymentMethodId}`);
@@ -171,7 +171,7 @@ export const DynamicoreIframeContainer = ({ amount, clientId, isRecurring, recur
       };
       console.info(`[DYNAMICORE - Paso 4] Ejecutando transacción (is_recurrent: ${isRecurring})...`, txPayload);
       
-      const res2 = await axios.post(`${API}/webview/card-payments/transactions`, txPayload);
+      const res2 = await api.post(`/webview/card-payments/transactions`, txPayload);
       
       console.info(`[DYNAMICORE - Paso 4] Respuesta de transacción:`, res2.data);
 

@@ -1,13 +1,13 @@
 import { useState, useEffect } from 'react';
 import { Users, Smartphone, ShieldCheck, LogOut, Plus, Package, Edit, X, Upload, AlertCircle } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import axios from 'axios';
 import { API } from '../../api/config';
 import { getCatalogHistory, matchesProduct, saveToCatalogHistory } from '../../shared/catalogHelpers';
 import { t } from '../../shared/t';
 import { ProductInput } from '../../shared/ui/ProductInput';
 import { SelectableOrCustomInput } from '../../shared/ui/SelectableOrCustomInput';
 import { Table } from '../../shared/ui/Table';
+import { api } from '../../api/http.js';
 
 // --- MODAL DE PRODUCTO ---
 export const ProductModal = ({ isOpen, onClose, product, onSave, session, inventory = [], products = [], users = [], structure = [], onAddInventory, onEditInventory, refreshData, activeScope, trustonicDevices = [] }) => {
@@ -36,7 +36,7 @@ export const ProductModal = ({ isOpen, onClose, product, onSave, session, invent
   const doEnroll = async (imei, brand, model) => {
     const body = { tenantId: session.tenantId, devices: [{ deviceUid: imei, idType: enroll.idType, deviceType: enroll.deviceType, imei2: enroll.imei2 || undefined, brand, model, service: enroll.service, ...(enroll.service === 'financing' ? { paymentMethod: enroll.paymentMethod, ...(enroll.paymentMethod === 'prepaid' ? { reloadTime: Number(enroll.reloadTime), reloadTimeUnit: enroll.reloadTimeUnit } : {}) } : {}) }] };
     try {
-      const r = await axios.post(`${API}/backoffice/trustonic/enroll`, body, { headers: { 'X-Actor-Username': session?.username || '' } });
+      const r = await api.post(`/backoffice/trustonic/enroll`, body, { headers: { 'X-Actor-Username': session?.username || '' } });
       const d = r.data?.results?.[0];
       if (d && (d.uploadStatus === 'FAILED' || d.resultCode)) throw new Error(`${d.resultCode || 'Rechazado'}: ${d.resultMessage || ''}`);
       return r.data;
@@ -74,8 +74,8 @@ export const ProductModal = ({ isOpen, onClose, product, onSave, session, invent
 
   useEffect(() => {
     const tenantId = session?.tenant_id || 'undefined';
-    fetch(`${API}/backoffice/manufacturers?tenantId=${tenantId}`)
-      .then(r => r.json())
+    api.get(`/backoffice/manufacturers?tenantId=${tenantId}`)
+      .then(r => r.data)
       .then(data => {
         if (Array.isArray(data)) setDynamicManufacturers(data);
       })
@@ -87,11 +87,7 @@ export const ProductModal = ({ isOpen, onClose, product, onSave, session, invent
 
   const handleAddCustomManufacturer = async (newManufacturerName) => {
     try {
-      const res = await fetch(`${API}/backoffice/manufacturers?tenantId=${session.tenant_id}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ manufacturer: newManufacturerName })
-      });
+      const res = await api.post(`/backoffice/manufacturers?tenantId=${session.tenant_id}`, { manufacturer: newManufacturerName }).then(r => ({ ok: true, r })).catch(() => ({ ok: false }));
       if (res.ok) {
         setDynamicManufacturers(prev => Array.from(new Set([...prev, newManufacturerName])).sort());
         setFormData(prev => ({ ...prev, manufacturer: newManufacturerName }));
@@ -109,8 +105,8 @@ export const ProductModal = ({ isOpen, onClose, product, onSave, session, invent
   useEffect(() => {
     if (formData.manufacturer) {
       const tenantId = session?.tenant_id || 'undefined';
-      fetch(`${API}/backoffice/models/${encodeURIComponent(formData.manufacturer)}?tenantId=${tenantId}`)
-        .then(r => r.json())
+      api.get(`/backoffice/models/${encodeURIComponent(formData.manufacturer)}?tenantId=${tenantId}`)
+        .then(r => r.data)
         .then(data => {
           if (Array.isArray(data)) setDynamicModels(data);
         })
@@ -126,11 +122,7 @@ export const ProductModal = ({ isOpen, onClose, product, onSave, session, invent
       return;
     }
     try {
-      const res = await fetch(`${API}/backoffice/models?tenantId=${session.tenant_id}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ manufacturer: formData.manufacturer, model: newModelName })
-      });
+      const res = await api.post(`/backoffice/models?tenantId=${session.tenant_id}`, { manufacturer: formData.manufacturer, model: newModelName }).then(r => ({ ok: true, r })).catch(() => ({ ok: false }));
       if (res.ok) {
         setDynamicModels(prev => Array.from(new Set([...prev, newModelName])).sort());
         setFormData(prev => ({ ...prev, model: newModelName }));
@@ -187,7 +179,7 @@ export const ProductModal = ({ isOpen, onClose, product, onSave, session, invent
     const form = new FormData();
     form.append('file', file);
     try {
-      const res = await axios.post(`${API}/backoffice/upload`, form, { headers: { 'Content-Type': 'multipart/form-data' }});
+      const res = await api.post(`/backoffice/upload`, form, { headers: { 'Content-Type': 'multipart/form-data' }});
       if (res.data.url) setFormData({ ...formData, picture_url: res.data.url });
     } catch (err) {
       alert('Error uploading image');
@@ -585,13 +577,13 @@ export const ProductModal = ({ isOpen, onClose, product, onSave, session, invent
                               });
                               try {
                                 if (!assignSellerId) {
-                                  await axios.post(`${API}/backoffice/inventory/unassign`, {
+                                  await api.post(`/backoffice/inventory/unassign`, {
                                     tenantId: session.tenantId,
                                     storeId: session.storeId,
                                     inventoryIds: [editingInventoryItem.id]
                                   });
                                 } else {
-                                  await axios.post(`${API}/backoffice/inventory/assign`, {
+                                  await api.post(`/backoffice/inventory/assign`, {
                                     tenantId: session.tenantId,
                                     storeId: session.storeId,
                                     sellerId: assignSellerId,

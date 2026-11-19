@@ -1,9 +1,9 @@
 import { useState, useEffect, useCallback } from 'react';
 import { ShieldCheck, Plus, X, BookOpen, KeyRound } from 'lucide-react';
-import axios from 'axios';
 import { API } from '../../api/config';
 import { t } from '../../shared/t';
 import { PageHeader } from '../../shared/ui/PageHeader';
+import { api } from '../../api/http.js';
 
 export const ApiKeyManagementView = ({ session }) => {
   const [apiKeys, setApiKeys] = useState([]);
@@ -15,7 +15,7 @@ export const ApiKeyManagementView = ({ session }) => {
   const fetchApiKeys = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await axios.get(`${API}/backoffice/api-keys?tenantId=${session.tenantId}`);
+      const res = await api.get(`/backoffice/api-keys?tenantId=${session.tenantId}`);
       setApiKeys(res.data || []);
     } catch (e) {
       console.error(e);
@@ -32,7 +32,7 @@ export const ApiKeyManagementView = ({ session }) => {
     e.preventDefault();
     if (!newKeyName.trim()) return alert('Ingresa un nombre para la API Key');
     try {
-      const res = await axios.post(`${API}/backoffice/api-keys`, {
+      const res = await api.post(`/backoffice/api-keys`, {
         tenantId: session.tenantId,
         name: newKeyName,
         userId: session.id || session.userId
@@ -49,7 +49,7 @@ export const ApiKeyManagementView = ({ session }) => {
   const handleRevoke = async (id, name) => {
     if (!window.confirm(`¿Seguro que deseas revocar la API Key "${name}"? Los sistemas externos usando esta clave perderán acceso.`)) return;
     try {
-      await axios.delete(`${API}/backoffice/api-keys/${id}?tenantId=${session.tenantId}`);
+      await api.delete(`/backoffice/api-keys/${id}?tenantId=${session.tenantId}`);
       fetchApiKeys();
     } catch (e) {
       alert('Error revocando API Key: ' + (e.response?.data?.error || e.message));

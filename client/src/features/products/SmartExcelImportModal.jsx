@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { RefreshCw, X, Upload, AlertCircle, FileSpreadsheet, Check } from 'lucide-react';
-import axios from 'axios';
 import { API } from '../../api/config';
 import { t } from '../../shared/t';
 import { loadXLSXLib } from '../../shared/xlsx';
+import { api } from '../../api/http.js';
 
 export const SmartExcelImportModal = ({ isOpen, onClose, onImportSuccess, tenantId, user }) => {
   const [step, setStep] = useState(1);
@@ -112,7 +112,7 @@ export const SmartExcelImportModal = ({ isOpen, onClose, onImportSuccess, tenant
     setError(null);
 
     try {
-      const res = await axios.post(`${API}/backoffice/products/import-batch`, {
+      const res = await api.post(`/backoffice/products/import-batch`, {
         username: user?.username,
         tenantId,
         items: mappedItems

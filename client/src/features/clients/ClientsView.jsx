@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { Settings2, Search, RefreshCw, Plus, Trash2 } from 'lucide-react';
-import axios from 'axios';
 import { API } from '../../api/config';
 import { t } from '../../shared/t';
 import { Badge } from '../../shared/ui/Badge';
 import { PageHeader } from '../../shared/ui/PageHeader';
 import { Table } from '../../shared/ui/Table';
+import { api } from '../../api/http.js';
 
 export const ClientsView = ({ clients = [], contracts = [], payments = [], onEdit, onCreate, session, refreshData }) => {
   const [filters, setFilters] = useState({
@@ -22,7 +22,7 @@ export const ClientsView = ({ clients = [], contracts = [], payments = [], onEdi
     if (!confirm(`¿Estás seguro de que deseas eliminar al cliente "${c.name}"? Esta acción no se puede deshacer.`)) return;
     const tenantId = session?.tenantId || session?.tenant_id || localStorage.getItem('tenantId');
     try {
-      await axios.delete(`${API}/backoffice/clients/${c.upya_id || c.id}?tenantId=${tenantId}`);
+      await api.delete(`/backoffice/clients/${c.upya_id || c.id}?tenantId=${tenantId}`);
       if (refreshData) refreshData();
     } catch (err) {
       alert('Error al eliminar cliente: ' + (err.response?.data?.error || err.message));

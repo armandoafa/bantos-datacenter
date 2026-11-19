@@ -1,13 +1,13 @@
 import { useState, useEffect, useRef } from 'react';
 import SignaturePad from 'signature_pad';
 import { Users, FileText, Clock, CreditCard, Tag, Smartphone, RefreshCw, Plus, ChevronDown, Edit, X, Trash2, CheckSquare, Printer, Check, Camera, Copy, QrCode } from 'lucide-react';
-import axios from 'axios';
 import { generateContractHTML, generateVoucherHTML } from '../../utils/pdf-templates.js';
 import { API } from '../../api/config';
 import { PaymentFormContent } from '../payments/PaymentFormContent';
 import { compressImageFile } from '../scanner/compressImageFile';
 import { matchesProduct } from '../../shared/catalogHelpers';
 import { t } from '../../shared/t';
+import { api } from '../../api/http.js';
 
 export const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDeleteDraft, deals, products, inventory, clients, onOpenClientModal, onSaveContract, onSavePayment, session, globalSettings }) => {
   const isCompleted = !!prefillData?.contract_id;
@@ -73,7 +73,7 @@ export const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, o
   const handleStartScanSession = async (mode = 'docs') => {
     try {
       const clientName = `${firstName} ${lastName}`.trim() || 'Cliente';
-      const res = await axios.post(`${API}/backoffice/scan-session/create`, { clientName });
+      const res = await api.post(`/backoffice/scan-session/create`, { clientName });
       if (res.data.success) {
         const sid = res.data.sessionId;
         setScanSessionId(sid);
@@ -111,7 +111,7 @@ export const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, o
     if (showScanModal && scanSessionId) {
       interval = setInterval(async () => {
         try {
-          const res = await axios.get(`${API}/backoffice/scan-session/${scanSessionId}`);
+          const res = await api.get(`/backoffice/scan-session/${scanSessionId}`);
           if (res.data.success && res.data.session) {
             const sess = res.data.session;
             setFormData(prev => ({
