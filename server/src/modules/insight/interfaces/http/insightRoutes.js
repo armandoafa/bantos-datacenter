@@ -16,6 +16,7 @@ export const createInsightRouter = (s, hub, uploadStatement) => {
     req.on('close', () => { clearInterval(heartbeat); hub.remove(res); });
   });
 
+  r.get('/tenants', asyncHandler(async (req, res) => res.json(await s.tenants())));
   r.get('/clearing', asyncHandler(async (req, res) => res.json(await s.clearing(req.query.tenantId))));
   r.post('/clearing/reconcile', uploadStatement, asyncHandler(async (req, res) => res.json(await s.reconcile(req.file))));
   r.get('/dashboard', asyncHandler(async (req, res) => res.json(await s.dashboard(req.query.tenantId))));

@@ -2,6 +2,8 @@ import { AppError } from '../../../shared/http/asyncHandler.js';
 import { isPdf, matchDeposits, parseCsvDeposits, parsePdfDeposits } from '../domain/bankStatement.js';
 
 export const createInsightService = (repo, { statementReader, trustonicSync }) => ({
+  tenants: () => repo.tenants(),
+
   clearing: (tenantId) => repo.clearing(tenantId),
 
   async dashboard(tenantId) {

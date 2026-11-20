@@ -63,3 +63,11 @@ describe('insight hub', () => {
     hub.remove(ok); expect(hub.size()).toBe(1);
   });
 });
+
+describe('insight tenants (selector público, sin credenciales)', () => {
+  it('delega en el repositorio', async () => {
+    const repo = { tenants: vi.fn().mockResolvedValue([{ id: 1, tenant_id: 't-a', company_name: 'A' }]) };
+    const svc = createInsightService(repo, {});
+    expect(await svc.tenants()).toEqual([{ id: 1, tenant_id: 't-a', company_name: 'A' }]);
+  });
+});

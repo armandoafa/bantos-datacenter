@@ -82,7 +82,7 @@ function App() {
 
   const fetchTenants = async () => {
     try {
-      const res = await fetch(`${API}/superadmin/tenants`);
+      const res = await fetch(`${API}/insight/tenants`);
       const data = await res.json();
       if (Array.isArray(data)) setTenants(data);
     } catch (e) {

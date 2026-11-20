@@ -1,6 +1,11 @@
 const where = (tenantId) => (tenantId ? { w: 'WHERE tenant_id = ?', p: [tenantId] } : { w: '', p: [] });
 
 export const createMysqlInsightRepository = (pool) => ({
+  // Solo id y nombre de tenants activos (sin credenciales) para el selector de Insight
+  async tenants() {
+    const [rows] = await pool.query('SELECT id, tenant_id, company_name FROM tenants WHERE status = ? ORDER BY company_name ASC', ['active']);
+    return rows;
+  },
   async clearing(tenantId) {
     const [rows] = await pool.query(`
       SELECT 
