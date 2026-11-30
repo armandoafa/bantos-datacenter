@@ -61,7 +61,7 @@ export const TermModal = ({ isOpen, onClose, term, onSave, globalSettings, tenan
             <div className="space-y-1.5">
               <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Tipo de Plan')}</label>
               <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base appearance-none" value={formData.type} onChange={e => setFormData({...formData, type: e.target.value})}>
-                {['Contado', 'Crédito'].map(t => <option key={t} value={t}>{t}</option>)}
+                {['Contado', 'Crédito'].map(opt => <option key={opt} value={opt}>{opt}</option>)}
               </select>
             </div>
             <div className="space-y-1.5">
@@ -82,13 +82,13 @@ export const TermModal = ({ isOpen, onClose, term, onSave, globalSettings, tenan
                 <div className="space-y-1.5">
                   <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Período (Meses)')}</label>
                   <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base appearance-none" value={formData.credit_period_months || 12} onChange={e => setFormData({...formData, credit_period_months: parseInt(e.target.value)})}>
-                    {[12, 18].map(t => <option key={t} value={t}>{t} {t('meses')}</option>)}
+                    {[12, 18].map(m => <option key={m} value={m}>{m} {t('meses')}</option>)}
                   </select>
                 </div>
                 <div className="space-y-1.5">
                   <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Frecuencia (Días)')}</label>
                   <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base appearance-none" value={formData.frequency_days || defaultFrequency} onChange={e => setFormData({...formData, frequency_days: parseInt(e.target.value)})}>
-                    {frequencyOptions.map(t => <option key={t} value={t}>{t} {t('días')}</option>)}
+                    {frequencyOptions.map(d => <option key={d} value={d}>{d} {t('días')}</option>)}
                   </select>
                 </div>
                 <div className="space-y-1.5">
@@ -101,7 +101,7 @@ export const TermModal = ({ isOpen, onClose, term, onSave, globalSettings, tenan
             <div className="space-y-1.5">
               <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Estado')}</label>
               <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base appearance-none" value={formData.status} onChange={e => setFormData({...formData, status: e.target.value})}>
-                {['Active', 'Inactive'].map(t => <option key={t} value={t}>{t}</option>)}
+                {['Active', 'Inactive'].map(opt => <option key={opt} value={opt}>{opt}</option>)}
               </select>
             </div>
           </div>

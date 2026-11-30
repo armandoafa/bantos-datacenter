@@ -164,26 +164,26 @@ export const TransferenciasView = ({ stores, inventory, session, refreshData, us
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-50">
-                {transfers.map(t => (
-                  <tr key={t.id} className="hover:bg-slate-50/50 transition-colors">
+                {transfers.map(tr => (
+                  <tr key={tr.id} className="hover:bg-slate-50/50 transition-colors">
                     <td className="px-6 py-4">
-                      <p className="font-bold text-slate-800">TR-{t.id.toString().padStart(4,'0')}</p>
-                      <p className="text-xs font-medium text-slate-500">{new Date(t.transferred_at).toLocaleString()}</p>
+                      <p className="font-bold text-slate-800">TR-{tr.id.toString().padStart(4,'0')}</p>
+                      <p className="text-xs font-medium text-slate-500">{new Date(tr.transferred_at).toLocaleString()}</p>
                     </td>
-                    <td className="px-6 py-4 font-bold text-slate-700">{t.origin_store_name || `Tienda ${t.origin_store_id}`}</td>
-                    <td className="px-6 py-4 font-bold text-slate-700">{t.dest_store_name || `Tienda ${t.dest_store_id}`}</td>
-                    <td className="px-6 py-4 font-bold text-blue-600">{t.total_items} {t('equipos')}</td>
-                    <td className="px-6 py-4 font-medium text-slate-600">{t.user_name || `User ${t.user_id}`}</td>
+                    <td className="px-6 py-4 font-bold text-slate-700">{tr.origin_store_name || `Tienda ${tr.origin_store_id}`}</td>
+                    <td className="px-6 py-4 font-bold text-slate-700">{tr.dest_store_name || `Tienda ${tr.dest_store_id}`}</td>
+                    <td className="px-6 py-4 font-bold text-blue-600">{tr.total_items} {t('equipos')}</td>
+                    <td className="px-6 py-4 font-medium text-slate-600">{tr.user_name || `User ${tr.user_id}`}</td>
                     <td className="px-6 py-4">
-                      {t.is_reverted ? (
+                      {tr.is_reverted ? (
                         <span className="px-3 py-1 bg-rose-50 text-rose-600 font-bold text-[10px] uppercase tracking-widest rounded-md">{t('Revertida')}</span>
                       ) : (
                         <span className="px-3 py-1 bg-emerald-50 text-emerald-600 font-bold text-[10px] uppercase tracking-widest rounded-md">{t('Completada')}</span>
                       )}
                     </td>
                     <td className="px-6 py-4 text-right">
-                      {!t.is_reverted && (
-                        <button onClick={() => handleRevert(t.id)} className="text-rose-500 hover:text-rose-700 hover:bg-rose-50 px-3 py-1.5 rounded-xl font-bold text-xs uppercase tracking-widest transition-colors flex items-center gap-1 inline-flex">
+                      {!tr.is_reverted && (
+                        <button onClick={() => handleRevert(tr.id)} className="text-rose-500 hover:text-rose-700 hover:bg-rose-50 px-3 py-1.5 rounded-xl font-bold text-xs uppercase tracking-widest transition-colors flex items-center gap-1 inline-flex">
                           <RotateCcw size={14} /> {t('Revertir')}
                         </button>
                       )}
