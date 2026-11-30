@@ -53,25 +53,90 @@ function parseTrustonicDate(dateStr) {
 
 const STATE_ES = { 'active': 'Activo', 'locked': 'Bloqueado', 'ready for use': 'Listo para su uso', 'released': 'Liberado', 'idle': 'Inactivo', 'protected': 'Protegido', 'enrolled': 'Inscrito', 'delivered': 'Entregado' };
 
+const toSqlDate = (v) => (v ? new Date(v).toISOString().slice(0, 19).replace('T', ' ') : null);
+// "Samsung Korea" → "Samsung", "MOTOROLA" → "Motorola", "Motorola Mobility LLC, a Lenovo Company" → "Motorola"
+const normalizeBrand = (m) => {
+    const w = m ? String(m).trim().split(/[\s,]+/)[0] : '';
+    return w ? w.charAt(0).toUpperCase() + w.slice(1).toLowerCase() : null;
+};
+// Trustonic expone tenantName sin separadores: "c-romel" → "cromel", "el-bodegon" → "elbodegon"
+const sameTenant = (tenantName, tenantId) => {
+    const n = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    return !!tenantName && n(tenantName) === n(tenantId);
+};
+
+// Lista todos los deviceUid que Trustonic tiene en el tenant (GET /query/state?stateName=all, paginado de 1000).
+async function listTenantDeviceUids(tenantClient) {
+    const uids = [];
+    for (let pageNum = 1; pageNum <= 50; pageNum++) {
+        const res = await tenantClient.request({ method: 'GET', url: '/query/state', params: { stateName: 'all', pageNum, pageSize: 1000 } });
+        const page = (res?.deviceObjectList || []).map(x => (typeof x === 'string' ? x : x?.deviceUid)).filter(Boolean);
+        uids.push(...page);
+        if (page.length < 1000) break;
+    }
+    return uids;
+}
+
 // Sincroniza trustonic_devices con Trustonic (POST /query/devices, lotes de 100 por el límite de 100 llamadas/min).
+// Además descubre los dispositivos enrolados directamente en Trustonic que aún no existen en la plataforma y los da de alta.
 // Devuelve null si no hay dispositivos que consultar.
 async function syncDevicesFromApi(pool, tenantId) {
     const [rows] = await pool.query(
         'SELECT imei1, tenant_id FROM trustonic_devices WHERE (? IS NULL OR tenant_id = ?) AND imei1 IS NOT NULL',
         [tenantId || null, tenantId || null]
     );
-    if (!rows.length) return null;
-    let updated = 0, failed = 0;
-    for (let i = 0; i < rows.length; i += 100) {
-        const batch = rows.slice(i, i + 100);
-        const res = await client.query.getDeviceInfo(batch.map(r => r.imei1));
+    const known = new Set(rows.map(r => String(r.imei1)));
+
+    // Descubrimiento: IMEIs del tenant en Trustonic que no están en la BD local del tenant
+    let discovered = [];
+    if (tenantId) {
+        try {
+            const tenantClient = (await getTenantTrustonicClient(pool, tenantId)) || client.forTenant(tenantId);
+            const remote = await listTenantDeviceUids(tenantClient);
+            discovered = [...new Set(remote.map(String))].filter(u => !known.has(u));
+            if (discovered.length) console.log(`[Trustonic API] ${discovered.length} dispositivo(s) nuevos en Trustonic para ${tenantId}`);
+        } catch (e) {
+            console.warn(`[Trustonic API] No se pudo listar dispositivos del tenant ${tenantId} en Trustonic:`, e.message);
+        }
+    }
+
+    const imeis = [...known, ...discovered];
+    if (!imeis.length) return null;
+    const isNew = new Set(discovered);
+    let updated = 0, failed = 0, inserted = 0, skipped = 0;
+    const conflicts = [];
+    for (let i = 0; i < imeis.length; i += 100) {
+        const batch = imeis.slice(i, i + 100);
+        const res = await client.query.getDeviceInfo(batch);
         for (const d of (res?.deviceResponseList || [])) {
             if (d.resultCode && d.resultCode !== 'REQUEST_SUCCESS') { failed++; continue; }
             const status = STATE_ES[String(d.transitionState || d.stateInfo || '').toLowerCase()] || d.stateInfo || null;
             const service = /pre/i.test(String(d.serviceDetails || '')) ? 'Prepago' : (/post|pos/i.test(String(d.serviceDetails || '')) ? 'Pospago' : null);
             const exp = d.expirationTime ? new Date(parseInt(d.expirationTime, 10) * 1000).toISOString().slice(0, 19).replace('T', ' ') : null;
-            const lastConn = d.lastCheckIn ? new Date(d.lastCheckIn).toISOString().slice(0, 19).replace('T', ' ') : null;
-            const lastChg = d.lastChanged ? new Date(d.lastChanged).toISOString().slice(0, 19).replace('T', ' ') : null;
+            const lastConn = toSqlDate(d.lastCheckIn);
+            const lastChg = toSqlDate(d.lastChanged);
+
+            if (isNew.has(String(d.deviceUid))) {
+                // query/state puede devolver equipos de otros tenants: solo se da de alta si Trustonic confirma el tenant
+                if (!sameTenant(d.tenantName, tenantId)) { skipped++; continue; }
+                // imei1 es UNIQUE global: si ya existe en otro tenant no se mueve automáticamente, solo se reporta
+                const [ins] = await pool.query(
+                    `INSERT IGNORE INTO trustonic_devices (imei1, imei2, tenant_id, service, status, brand, model, expiration_date, last_change, last_connection)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    [d.deviceUid, d.imei2 || null, tenantId, service, status, normalizeBrand(d.deviceManufacturer), d.deviceMarketName || d.deviceModel || null, exp, lastChg || toSqlDate(d.createdTimeStamp), lastConn]
+                );
+                if (ins.affectedRows) {
+                    inserted++;
+                    await pool.query(
+                        `INSERT IGNORE INTO trustonic_logs (imei1, tenant_id, operation_date, operation_type, status, comment) VALUES (?, ?, ?, ?, ?, ?)`,
+                        [d.deviceUid, tenantId, lastChg || toSqlDate(d.createdTimeStamp) || new Date(), 'Alta (Sync Trustonic)', status, d.createdBy ? `Enrolado en Trustonic por ${d.createdBy}` : null]
+                    );
+                } else {
+                    conflicts.push(d.deviceUid);
+                }
+                continue;
+            }
+
             await pool.query(
                 `UPDATE trustonic_devices SET status = COALESCE(?, status), service = COALESCE(?, service),
                    expiration_date = ?, last_connection = COALESCE(?, last_connection), last_change = COALESCE(?, last_change)
@@ -80,9 +145,10 @@ async function syncDevicesFromApi(pool, tenantId) {
             );
             updated++;
         }
-        if (i + 100 < rows.length) await new Promise(r => setTimeout(r, 1000));
+        if (i + 100 < imeis.length) await new Promise(r => setTimeout(r, 1000));
     }
-    return { success: true, count: updated, failed, source: 'API v2' };
+    if (conflicts.length) console.warn(`[Trustonic API] IMEIs de ${tenantId} en Trustonic que ya existen en otro tenant local (no se movieron):`, conflicts.join(', '));
+    return { success: true, count: updated + inserted, updated, inserted, skipped, failed, conflicts, source: 'API v2' };
 }
 
 // Función para sincronizar los movimientos en la base de datos

@@ -528,7 +528,7 @@ export const createSyncRouter = ({ pool }) => {
     try {
       const result = await trustonicApi.syncMovements(pool, targetTenant);
       if (result.success) {
-        res.json({ success: true, devicesCount: result.count, source: result.source });
+        res.json({ success: true, devicesCount: result.count, inserted: result.inserted || 0, source: result.source });
       } else {
         res.status(500).json({ error: result.message });
       }
