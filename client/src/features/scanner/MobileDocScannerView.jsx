@@ -48,7 +48,7 @@ export const MobileDocScannerView = ({ sessionId, mode }) => {
 
       if (navigator.vibrate) navigator.vibrate(200);
 
-      setSuccessMsg(`✅ ${field === 'idFront' ? 'Identificación' : 'Comprobante'} guardado y sincronizado`);
+      setSuccessMsg(`✅ ${field === 'idFront' ? 'Identificación' : 'Selfie'} guardado y sincronizado`);
       await fetchSession();
     } catch (err) {
       console.error('Upload Error:', err);

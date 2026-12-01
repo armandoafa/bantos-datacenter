@@ -1,14 +1,14 @@
 import { useState, useEffect, useRef } from 'react';
-import { Users, FileText, Smartphone, X, Trash2, Check, Camera, Copy, QrCode } from 'lucide-react';
+import { Users, Smartphone, X, Trash2, Check, Camera, Copy, QrCode } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { API } from '../../api/config';
 import { compressImageFile } from '../scanner/compressImageFile';
 import { t } from '../../shared/t';
 import { api } from '../../api/http.js';
+import { getSession } from '../../api/session.js';
 
 export const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet, orgStructure = [] }) => {
   const fileFrontRef = useRef(null);
-  const fileProofRef = useRef(null);
   const fileSelfieRef = useRef(null);
   const [generating, setGenerating] = useState(false);
   const [activeTab, setActiveTab] = useState('info'); // 'info' | 'docs' | 'wallet'
@@ -32,7 +32,6 @@ export const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet,
     status: 'Signed',
     signing_date: '',
     client_id_front: '',
-    client_proof_address: '',
     client_selfie: ''
   });
   const [saving, setSaving] = useState(false);
@@ -111,7 +110,6 @@ export const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet,
             setFormData(prev => ({
               ...prev,
               ...(sess.idFront ? { client_id_front: sess.idFront } : {}),
-              ...(sess.proofAddress ? { client_proof_address: sess.proofAddress } : {}),
               ...(sess.selfie ? { client_selfie: sess.selfie } : {})
             }));
           }
@@ -123,7 +121,7 @@ export const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet,
     return () => {
       if (interval) clearInterval(interval);
     };
-  }, [showScanModal, scanSessionId, formData.client_id_front, formData.client_proof_address]);
+  }, [showScanModal, scanSessionId]);
 
   useEffect(() => {
     if (client) {
@@ -142,7 +140,6 @@ export const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet,
         status: client.status || 'Signed',
         signing_date: client.signing_date ? new Date(client.signing_date).toISOString().substring(0, 10) : '',
         client_id_front: '',
-        client_proof_address: '',
         client_selfie: ''
       });
       setActiveTab('info');
@@ -151,15 +148,12 @@ export const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet,
         if (!client.id && !client.upya_id) return;
         setLoadingDocs(true);
         try {
-          const tenantId = localStorage.getItem('tenantId') || (window.session || {}).tenantId || 'c-romel';
-          const token = localStorage.getItem('token') || (window.session || {}).token;
-          const res = await api.get(`/backoffice/clients/${client.id || client.upya_id}/documents?tenantId=${tenantId}`, {
-            headers: token ? { 'Authorization': `Bearer ${token}` } : {}
-          });
+          // El tenant es el del propio cliente (o el de la sesión); antes caía a 'c-romel' y la consulta daba 404
+          const tenantId = client.tenant_id || getSession()?.tenantId || (window.session || {}).tenantId;
+          const res = await api.get(`/backoffice/clients/${client.id || client.upya_id}/documents`, { params: { tenantId } });
           setFormData(prev => ({
             ...prev,
             client_id_front: res.data.client_id_front || '',
-            client_proof_address: res.data.client_proof_address || '',
             client_selfie: res.data.client_selfie || ''
           }));
         } catch (e) {
@@ -185,7 +179,6 @@ export const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet,
         status: 'Signed',
         signing_date: new Date().toISOString().substring(0, 10),
         client_id_front: '',
-        client_proof_address: '',
         client_selfie: ''
       });
       setActiveTab('info');
@@ -399,14 +392,13 @@ export const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet,
 
               <div className={activeTab === 'docs' ? 'space-y-5' : 'hidden'}>
                 <input type="file" ref={fileFrontRef} accept="image/*" capture="environment" className="hidden" onChange={e => handleFileChange('client_id_front', e)} />
-                <input type="file" ref={fileProofRef} accept="image/*" capture="environment" className="hidden" onChange={e => handleFileChange('client_proof_address', e)} />
                 <input type="file" ref={fileSelfieRef} accept="image/*" capture="user" className="hidden" onChange={e => handleFileChange('client_selfie', e)} />
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-3">{t('Tipo de Identificación')}</label>
                     <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl p-3.5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all text-sm">
-                      <option>{t('INE / IFE')}</option><option>{t('Pasaporte')}</option><option>{t('Cédula Profesional')}</option>
+                      <option>{t('INE')}</option><option>{t('Pasaporte')}</option><option>{t('Cédula Profesional')}</option>
                     </select>
                   </div>
                   <div>
@@ -442,51 +434,27 @@ export const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet,
 
                   <div>
                     <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-3 flex items-center justify-between">
-                      <span>{t('Captura Comprobante Domicilio')}</span>
-                      {formData.client_proof_address && <span className="text-emerald-600 font-black text-xs">{t('✓ Capturado')}</span>}
+                      <span>{t('Captura Selfie')}</span>
+                      {formData.client_selfie && <span className="text-emerald-600 font-black text-xs">{t('✓ Capturado')}</span>}
                     </label>
-                    {formData.client_proof_address ? (
+                    {formData.client_selfie ? (
                       <div className="relative w-full h-36 rounded-2xl overflow-hidden border-2 border-emerald-500 bg-black group">
-                        <img src={formData.client_proof_address} alt={t('Comprobante')} className="w-full h-full object-cover" />
+                        <img src={formData.client_selfie} alt={t('Selfie')} className="w-full h-full object-cover" />
                         <div className="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-2 transition-all">
-                          <button type="button" onClick={() => fileProofRef.current?.click()} className="px-3 py-1.5 bg-blue-600 text-white rounded-xl font-bold text-xs">{t('Cambiar')}</button>
-                          <button type="button" onClick={() => setFormData({ ...formData, client_proof_address: '' })} className="p-2 bg-rose-600 text-white rounded-xl font-bold text-xs"><Trash2 size={16} /></button>
+                          <button type="button" onClick={() => fileSelfieRef.current?.click()} className="px-3 py-1.5 bg-blue-600 text-white rounded-xl font-bold text-xs">{t('Cambiar')}</button>
+                          <button type="button" onClick={() => setFormData({ ...formData, client_selfie: '' })} className="p-2 bg-rose-600 text-white rounded-xl font-bold text-xs"><Trash2 size={16} /></button>
                         </div>
                       </div>
                     ) : (
                       <div 
-                        onClick={() => fileProofRef.current?.click()} 
+                        onClick={() => fileSelfieRef.current?.click()} 
                         className="w-full h-36 rounded-2xl border-2 border-dashed border-slate-300 hover:border-blue-500 bg-slate-50/50 hover:bg-blue-50/50 flex flex-col items-center justify-center cursor-pointer transition-all group"
                       >
-                        <FileText size={32} className="text-slate-400 group-hover:text-blue-500 mb-2 transition-colors" />
-                        <span className="text-xs font-bold text-slate-500 group-hover:text-blue-600 transition-colors">{t('Tomar Foto / Subir Comprobante')}</span>
+                        <Camera size={32} className="text-slate-400 group-hover:text-blue-500 mb-2 transition-colors" />
+                        <span className="text-xs font-bold text-slate-500 group-hover:text-blue-600 transition-colors">{t('Tomar Foto / Subir Selfie')}</span>
                       </div>
                     )}
                   </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-3 flex items-center justify-between">
-                    <span>{t('Captura Selfie')}</span>
-                    {formData.client_selfie && <span className="text-emerald-600 font-black text-xs">{t('✓ Capturado')}</span>}
-                  </label>
-                  {formData.client_selfie ? (
-                    <div className="relative w-full h-40 rounded-2xl overflow-hidden border-2 border-emerald-500 bg-black group mx-auto md:w-2/3">
-                      <img src={formData.client_selfie} alt={t('Selfie')} className="w-full h-full object-cover" />
-                      <div className="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-2 transition-all">
-                        <button type="button" onClick={() => fileSelfieRef.current?.click()} className="px-3 py-1.5 bg-blue-600 text-white rounded-xl font-bold text-xs">{t('Cambiar')}</button>
-                        <button type="button" onClick={() => setFormData({ ...formData, client_selfie: '' })} className="p-2 bg-rose-600 text-white rounded-xl font-bold text-xs"><Trash2 size={16} /></button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div 
-                      onClick={() => fileSelfieRef.current?.click()} 
-                      className="w-full h-40 rounded-2xl border-2 border-dashed border-slate-300 hover:border-blue-500 bg-slate-50/50 hover:bg-blue-50/50 flex flex-col items-center justify-center cursor-pointer transition-all group mx-auto md:w-2/3"
-                    >
-                      <Camera size={32} className="text-slate-400 group-hover:text-blue-500 mb-2 transition-colors" />
-                      <span className="text-xs font-bold text-slate-500 group-hover:text-blue-600 transition-colors">{t('Tomar Foto / Subir Selfie')}</span>
-                    </div>
-                  )}
                 </div>
 
                 <div className="bg-indigo-50/50 p-6 rounded-3xl border border-indigo-100 flex flex-col md:flex-row md:items-center justify-between gap-5 col-span-1 md:col-span-2 mt-4">
