@@ -488,6 +488,9 @@ export const ProductModal = ({ isOpen, onClose, product, onSave, session, invent
                                 }
                                 const enrollErr = validateEnroll(trimmed);
                                 if (enrollErr) { setImeiError(enrollErr); return; }
+                                const dup = inventory.find(i => String(i.serial_number || '').trim() === trimmed
+                                  && (!editingInventoryItem || String(i.id) !== String(editingInventoryItem.id)));
+                                if (dup) { setImeiError(`El IMEI ${trimmed} ya está registrado en el inventario${dup.model ? ` (${dup.model})` : ''}.`); return; }
                                 setIsSubmittingImei(true);
                                 try {
                                   if (editingInventoryItem) {

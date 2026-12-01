@@ -21,6 +21,11 @@ export const createMysqlInventoryRepository = (pool) => {
       return rows;
     },
 
+    async findBySerial(tenantId, serial) {
+      const [r] = await pool.query('SELECT id, upya_id, model FROM inventory WHERE tenant_id = ? AND TRIM(serial_number) = ? LIMIT 1', [tenantId, serial]);
+      return r[0] || null;
+    },
+
     async insert(tenantId, upyaId, d) {
       await pool.query('INSERT INTO inventory (tenant_id, upya_id, serial_number, model, variant, status) VALUES (?, ?, ?, ?, ?, ?)',
         [tenantId, upyaId, d.serialNumber, d.model, d.variant, d.status]);
