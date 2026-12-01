@@ -534,6 +534,8 @@ CREATE TABLE `payment_plans` (
   `frequency_days` int DEFAULT NULL,
   `installments_count` int DEFAULT NULL,
   `credit_period_months` int DEFAULT '12',
+  `upfront_type` varchar(20) DEFAULT 'Monto',
+  `interest_type` varchar(20) DEFAULT 'Monto',
   PRIMARY KEY (`id`),
   UNIQUE KEY `upya_id` (`upya_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3 COLLATE=utf8mb3_spanish_ci;

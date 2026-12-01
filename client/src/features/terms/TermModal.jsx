@@ -7,11 +7,24 @@ import { t } from '../../shared/t';
 export const TermModal = ({ isOpen, onClose, term, onSave, globalSettings, tenantId }) => {
   const currentTenantId = tenantId || (window.session || {}).tenantId || (window.session || {}).tenant_id || localStorage.getItem('tenantId');
   const isCRomel = currentTenantId === 'c-romel';
+  // Solo el tenant tests usa tipo $/% por término y No. de pagos editable
+  const isTests = currentTenantId === 'tests';
   const frequencyOptions = isCRomel ? [15] : [7, 15, 30];
   const defaultFrequency = isCRomel ? 15 : 7;
+  const periodOptions = isTests ? [12, 18, 24, 36] : [12, 18];
+  // Calcula el número de pagos sugerido según frecuencia y período
+  const suggestInstallments = (freqDays, months) => {
+    const freq = parseInt(freqDays) || 7;
+    const period = parseInt(months) || 12;
+    let iters = 1;
+    if (freq === 7) iters = 52;
+    else if (freq === 15) iters = 24;
+    else if (freq === 30) iters = 12;
+    return Math.round(iters * (period / 12));
+  };
 
   const [formData, setFormData] = useState({
-    type: 'Contado', name: '', status: 'Active', description: '', upfront_percentage: '', interest_percentage: '', frequency_days: defaultFrequency, installments_count: 1, credit_period_months: 12, ...term
+    type: 'Contado', name: '', status: 'Active', description: '', upfront_percentage: '', interest_percentage: '', frequency_days: defaultFrequency, installments_count: 1, credit_period_months: 12, upfront_type: 'Monto', interest_type: 'Monto', ...term
   });
   
   useEffect(() => {
@@ -21,10 +34,12 @@ export const TermModal = ({ isOpen, onClose, term, onSave, globalSettings, tenan
       if (tType === 'INSTALMENTS' || tType === 'Abono' || tType === 'CRÉDITO') tType = 'Crédito';
       setFormData({ ...term, type: tType, frequency_days: isCRomel ? 15 : (term.frequency_days || defaultFrequency) });
     }
-    else setFormData({ type: 'Contado', name: '', status: 'Active', description: '', upfront_percentage: '', interest_percentage: '', frequency_days: defaultFrequency, installments_count: 1, credit_period_months: 12 });
+    else setFormData({ type: 'Contado', name: '', status: 'Active', description: '', upfront_percentage: '', interest_percentage: '', frequency_days: defaultFrequency, installments_count: 1, credit_period_months: 12, upfront_type: 'Monto', interest_type: 'Monto' });
   }, [term, isCRomel, defaultFrequency]);
 
   useEffect(() => {
+    // En tests el No. de pagos es editable: se sugiere solo al cambiar frecuencia/período
+    if (isTests) return;
     if (formData.type === 'Crédito' || formData.type === 'INSTALMENTS' || formData.type === 'Abono') {
       let iters = 1;
       const freq = parseInt(formData.frequency_days) || 7;
@@ -42,6 +57,13 @@ export const TermModal = ({ isOpen, onClose, term, onSave, globalSettings, tenan
   }, [formData.frequency_days, formData.type, formData.credit_period_months]);
 
   if (!isOpen) return null;
+
+  const upfrontSymbol = isTests
+    ? (formData.upfront_type === 'Porciento' ? '%' : '$')
+    : (globalSettings?.upfront_type === 'Porciento' ? '%' : '$');
+  const interestSymbol = isTests
+    ? (formData.interest_type === 'Porciento' ? '%' : '$')
+    : (globalSettings?.interest_type === 'Monto' ? '$' : '%');
 
   return (
     <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-0 md:p-6">
@@ -72,28 +94,43 @@ export const TermModal = ({ isOpen, onClose, term, onSave, globalSettings, tenan
             {formData.type === 'Crédito' && (
               <>
                 <div className="space-y-1.5">
-                  <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Enganche (')}{globalSettings?.upfront_type === 'Porciento' ? '%' : '$'})</label>
-                  <input type="text" className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.upfront_percentage} onChange={e => setFormData({...formData, upfront_percentage: e.target.value})} />
+                  <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Enganche (')}{upfrontSymbol})</label>
+                  <div className="flex gap-2">
+                    <input type="text" className="flex-1 min-w-0 bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.upfront_percentage} onChange={e => setFormData({...formData, upfront_percentage: e.target.value})} />
+                    {isTests && <TypeToggle value={formData.upfront_type} onChange={v => setFormData({...formData, upfront_type: v})} />}
+                  </div>
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Interés (')}{globalSettings?.interest_type === 'Monto' ? '$' : '%'})</label>
-                  <input type="text" className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.interest_percentage || ''} onChange={e => setFormData({...formData, interest_percentage: e.target.value})} />
+                  <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Interés (')}{interestSymbol})</label>
+                  <div className="flex gap-2">
+                    <input type="text" className="flex-1 min-w-0 bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.interest_percentage || ''} onChange={e => setFormData({...formData, interest_percentage: e.target.value})} />
+                    {isTests && <TypeToggle value={formData.interest_type} onChange={v => setFormData({...formData, interest_type: v})} />}
+                  </div>
                 </div>
                 <div className="space-y-1.5">
                   <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Período (Meses)')}</label>
-                  <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base appearance-none" value={formData.credit_period_months || 12} onChange={e => setFormData({...formData, credit_period_months: parseInt(e.target.value)})}>
-                    {[12, 18].map(m => <option key={m} value={m}>{m} {t('meses')}</option>)}
+                  <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base appearance-none" value={formData.credit_period_months || 12} onChange={e => { const m = parseInt(e.target.value); setFormData(prev => ({...prev, credit_period_months: m, ...(isTests ? { installments_count: suggestInstallments(prev.frequency_days, m) } : {})})); }}>
+                    {periodOptions.map(m => <option key={m} value={m}>{m} {t('meses')}</option>)}
                   </select>
                 </div>
                 <div className="space-y-1.5">
                   <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Frecuencia (Días)')}</label>
-                  <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base appearance-none" value={formData.frequency_days || defaultFrequency} onChange={e => setFormData({...formData, frequency_days: parseInt(e.target.value)})}>
+                  <select className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base appearance-none" value={formData.frequency_days || defaultFrequency} onChange={e => { const d = parseInt(e.target.value); setFormData(prev => ({...prev, frequency_days: d, ...(isTests ? { installments_count: suggestInstallments(d, prev.credit_period_months) } : {})})); }}>
                     {frequencyOptions.map(d => <option key={d} value={d}>{d} {t('días')}</option>)}
                   </select>
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('No. de pagos a realizar (Auto)')}</label>
-                  <input type="text" disabled className="w-full bg-slate-100 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-500 outline-none transition-all text-base cursor-not-allowed" value={formData.installments_count || 1} />
+                  {isTests ? (
+                    <>
+                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('No. de pagos a realizar')}</label>
+                      <input type="number" min="1" className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base" value={formData.installments_count ?? ''} onChange={e => setFormData({...formData, installments_count: e.target.value === '' ? '' : Math.max(1, parseInt(e.target.value) || 1)})} />
+                    </>
+                  ) : (
+                    <>
+                      <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('No. de pagos a realizar (Auto)')}</label>
+                      <input type="text" disabled className="w-full bg-slate-100 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-500 outline-none transition-all text-base cursor-not-allowed" value={formData.installments_count || 1} />
+                    </>
+                  )}
                 </div>
               </>
             )}
@@ -112,7 +149,7 @@ export const TermModal = ({ isOpen, onClose, term, onSave, globalSettings, tenan
               <div>
                 <p className="font-bold text-blue-900 mb-1">{t('Funcionamiento del Plan a Crédito')}</p>
                 <p className="font-medium text-blue-800/80">
-                  {t('Al vender un producto con este plan, la plataforma solicitará automáticamente un enganche inicial de')} <strong>${formData.upfront_percentage || 0}</strong>{t('. El saldo restante será dividido en')} <strong>{formData.installments_count} {t('pagos iguales')}</strong> {t('que el cliente deberá cubrir cada')} <strong>{formData.frequency_days || defaultFrequency} {t('días')}</strong>.
+                  {t('Al vender un producto con este plan, la plataforma solicitará automáticamente un enganche inicial de')} <strong>{upfrontSymbol === '%' ? `${formData.upfront_percentage || 0}%` : `$${formData.upfront_percentage || 0}`}</strong>{t('. El saldo restante será dividido en')} <strong>{formData.installments_count} {t('pagos iguales')}</strong> {t('que el cliente deberá cubrir cada')} <strong>{formData.frequency_days || defaultFrequency} {t('días')}</strong>.
                 </p>
               </div>
             </div>
@@ -131,3 +168,12 @@ export const TermModal = ({ isOpen, onClose, term, onSave, globalSettings, tenan
     </div>
   );
 };
+
+// Selector $ / % (Monto | Porciento)
+const TypeToggle = ({ value, onChange }) => (
+  <div className="flex bg-slate-100 rounded-xl p-1 shrink-0">
+    {[['Monto', '$'], ['Porciento', '%']].map(([v, label]) => (
+      <button key={v} type="button" onClick={() => onChange(v)} className={`px-3 rounded-lg font-black text-sm transition-all ${(value || 'Monto') === v ? 'bg-blue-600 text-white shadow' : 'text-slate-500 hover:text-slate-800'}`}>{label}</button>
+    ))}
+  </div>
+);

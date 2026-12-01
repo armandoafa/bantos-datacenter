@@ -639,8 +639,12 @@ export const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, o
                       let upfront = totalCost;
                       const rawUpfront = deal.upfront_percentage;
                       const parsedUpfront = rawUpfront !== null && rawUpfront !== '' ? parseFloat(rawUpfront) : NaN;
+                      // En tests el tipo $/% viene de cada término; otros tenants usan el ajuste general
+                      const isTestsTenant = session?.tenantId === 'tests';
+                      const upfrontTypeEff = isTestsTenant ? (deal.upfront_type || 'Monto') : globalSettings?.upfront_type;
+                      const interestTypeEff = isTestsTenant ? (deal.interest_type || 'Monto') : (globalSettings?.interest_type || 'Porciento');
                       if (!isNaN(parsedUpfront)) {
-                        if (globalSettings?.upfront_type === 'Porciento') {
+                        if (upfrontTypeEff === 'Porciento') {
                           upfront = totalCost * (parsedUpfront / 100);
                         } else {
                           upfront = parsedUpfront;
@@ -650,12 +654,15 @@ export const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, o
                       }
 
                       if (['INSTALMENTS', 'ABONO', 'CRÉDITO', 'CREDITO'].includes(dealType)) {
+                        if (isTestsTenant) upfront = Math.min(upfront, totalCost);
                         const baseBalance = totalCost - upfront;
                         const interestPercentage = parseFloat(deal.interest_percentage) || 0;
                         
                         let interestAmount = 0;
-                        if (globalSettings?.interest_type === 'Monto') {
+                        if (interestTypeEff === 'Monto') {
                           interestAmount = interestPercentage;
+                        } else if (isTestsTenant) {
+                          interestAmount = totalCost * (interestPercentage / 100);
                         } else {
                           interestAmount = baseBalance * (interestPercentage / 100);
                         }
@@ -678,7 +685,7 @@ export const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, o
                                 <p className="text-2xl font-black text-blue-700">${balance.toFixed(2)}</p>
                                 {interestPercentage > 0 && (
                                   <p className="text-xs font-bold text-blue-500 mt-1">
-                                    {t('(Incl.')} {globalSettings?.interest_type === 'Monto' ? `$${interestPercentage}` : `${interestPercentage}%`} {t('de interés)')}
+                                    {t('(Incl.')} {interestTypeEff === 'Monto' ? `$${interestPercentage}` : `${interestPercentage}%`} {t('de interés)')}
                                   </p>
                                 )}
                               </div>

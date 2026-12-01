@@ -5,6 +5,8 @@
 // que aún no está cubierta por lo pagado. Validado contra `nextDueDate` de Upya (contrato A12375131:
 // 500 de enganche + 10 cuotas de 317 pagadas -> registro + 11 * 15 días = 2026-10-30).
 
+import { planFigures, usesPlanTypes } from './planMath.js';
+
 const DAY_MS = 86400000;
 
 export function toDateOnly(v) {
@@ -116,8 +118,26 @@ export async function applyPlanToContract(pool, tenantId, contractKey, { planId,
   }
   if (!plan) return null;
 
-  const upfront = Number(plan.upfront_percentage || 0); // en este catálogo el campo guarda el monto de enganche
   const freq = plan.frequency_days || c.repayment_frequency || 15;
+
+  // Tenants con enganche/interés en $ o % por término: cuota con interés y total = precio + interés.
+  if (usesPlanTypes(tenantId)) {
+    const isCredit = ['CRÉDITO', 'CREDITO', 'INSTALMENTS', 'ABONO'].includes(String(plan.type || '').trim().toUpperCase());
+    // Solo al crearse (sin cuota aún): total_value todavía es el precio del dispositivo, así no se suma el interés dos veces.
+    if (!Number(c.repayment_amount)) {
+      const price = Number(c.total_value || 0);
+      const f = planFigures(price, plan);
+      await pool.query(
+        `UPDATE contract_history SET plan_id = ?, deal_name = ?, repayment_frequency = ?, upfront_payment = ?, repayment_amount = ?, total_value = ? WHERE id = ?`,
+        [plan.upya_id, plan.name, freq, isCredit ? f.upfront : price, isCredit ? f.installment : null, isCredit ? f.total : price, c.id]
+      );
+    } else {
+      await pool.query('UPDATE contract_history SET plan_id = ?, deal_name = ?, repayment_frequency = ? WHERE id = ?', [plan.upya_id, plan.name, freq, c.id]);
+    }
+    return plan;
+  }
+
+  const upfront = Number(plan.upfront_percentage || 0); // en este catálogo el campo guarda el monto de enganche
   const upfrontVal = force || !Number(c.upfront_payment) ? upfront : Number(c.upfront_payment);
   const amount = force || !Number(c.repayment_amount)
     ? installmentFromPlan(c.total_value, upfrontVal, plan.installments_count)

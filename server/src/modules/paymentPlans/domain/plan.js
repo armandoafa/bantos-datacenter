@@ -1,6 +1,8 @@
 // Dominio: planes de pago. Normaliza los valores por defecto.
 export const newPlanId = () => `PLAN-${Date.now()}`;
 
+const valueType = (v) => (v === 'Porciento' ? 'Porciento' : 'Monto');
+
 export const buildPlan = (d) => ({
   type: d.type || 'PAYG',
   name: d.name,
@@ -13,4 +15,6 @@ export const buildPlan = (d) => ({
   frequencyDays: d.frequency_days || null,
   installmentsCount: d.installments_count || null,
   creditPeriodMonths: d.credit_period_months || 12,
+  upfrontType: valueType(d.upfront_type),
+  interestType: valueType(d.interest_type),
 });
