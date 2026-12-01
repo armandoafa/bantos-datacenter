@@ -108,7 +108,9 @@ export const createDocumentsRouter = ({ pool, upload, signedDir }) => {
 
   router.post('/upload', upload.single('file'), (req, res) => {
     if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
-    const url = `https://bantos.cloud/datacenter-api/uploads/${req.file.filename}`;
+    // Ruta relativa: así la imagen carga en el mismo dominio desde el que se usa la app
+    // (lms.bantos.cloud o bantos.cloud); una URL absoluta a otro dominio la bloquea Cross-Origin-Resource-Policy.
+    const url = `/datacenter-api/uploads/${encodeURIComponent(req.file.filename)}`;
     res.json({ success: true, url });
   });
 
