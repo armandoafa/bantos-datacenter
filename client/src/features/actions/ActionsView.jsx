@@ -135,7 +135,7 @@ export const ActionsView = ({ onNavigate, incompleteActions = [], session, onRef
                   <td className="px-8 py-5 text-base font-medium text-slate-500">{item.date}</td>
                   <td className="px-8 py-5 text-base font-bold text-slate-800">{item.clientName}</td>
                   <td className="px-8 py-5 text-base font-medium text-slate-600">{item.device}</td>
-                  <td className="px-8 py-5 text-base font-medium text-slate-600">{item.created_by || session?.contact_name || session?.username || '—'}</td>
+                  <td className="px-8 py-5 text-base font-medium text-slate-600">{item.creator_name || item.created_by || '—'}</td>
                   <td className="px-8 py-5">
                     <span className="text-xs font-mono text-amber-700 bg-amber-50 px-3 py-1.5 rounded-lg border border-amber-100 font-bold">
                       {item.status}

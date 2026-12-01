@@ -25,7 +25,7 @@ export const createMysqlOperationsRepository = (pool) => ({
   },
   async drafts(tenantId, scope) {
     const [r] = await pool.query(
-      `SELECT sd.*, u.contact_name AS creator_name
+      `SELECT sd.*, COALESCE(NULLIF(u.contact_name, ''), u.username) AS creator_name
        FROM sales_drafts sd
        LEFT JOIN users u ON sd.created_by_user_id = u.id
        WHERE sd.tenant_id = ? AND (${scope.filter})
