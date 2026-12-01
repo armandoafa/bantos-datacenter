@@ -801,6 +801,8 @@ export const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, o
                 )}
                 {currentStep === 7 && ( /* Pago */
                   <div className="col-span-2 -mt-4">
+                    {/* El contrato se guarda solo al pulsar "Finalizar"; ahí el pago con tarjeta
+                        (identificado por transaction_id) queda vinculado al contrato nuevo. */}
                     <PaymentFormContent
                       formData={paymentFormData} setFormData={setPaymentFormData} isReadOnly={false} contracts={[]}
                       clients={clients} selectedDeal={selectedDeal} deals={deals} onOpenClientModal={onOpenClientModal}
@@ -809,15 +811,6 @@ export const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, o
                       showSchedule={showSchedule} setShowSchedule={setShowSchedule} iframeId="dynamicore-inline-iframe"
                       isWizardMode={true} wizardFormData={{...formData, firstName, lastName}}
                       tenantId={session?.tenantId}
-                      onBeforeTransaction={async () => {
-                        const res = await onSaveContract(buildContractPayload(), 'generate');
-                        const newContractId = res?.id || res?.contract?.upya_id || res?.contract?.contract_number;
-                        if (newContractId) {
-                          setPaymentFormData(prev => ({...prev, contract_id: newContractId, client_id: res?.client_id || prev.client_id}));
-                          return newContractId;
-                        }
-                        return null;
-                      }}
                     />
                     
                     {/* Botones de Vista Previa */}

@@ -56,14 +56,21 @@ export const createPaymentService = (repo, rules) => {
     async create(tenantId, b) {
       let payId = b.upya_id || `PAY-${Date.now()}`;
       let insertId = null;
+      let previousContract = null;
       if (b.transaction_id) {
+        // El cobro con tarjeta ya existe (webview/webhook); puede estar ligado provisionalmente a otro contrato.
+        const prev = await repo.contractIdOfPayment(tenantId, b.transaction_id);
         const n = await repo.updateByTransaction(tenantId, b.transaction_id, b);
-        if (n > 0) payId = b.transaction_id.replace('TX-', '');
+        if (n > 0) {
+          payId = b.transaction_id.replace('TX-', '');
+          if (prev?.contract_id && String(prev.contract_id) !== String(b.contract_id || '')) previousContract = prev.contract_id;
+        }
       }
       if (!b.transaction_id || !payId.includes(b.transaction_id.replace('TX-', ''))) {
         insertId = await repo.insert(tenantId, payId, b);
       }
       await recalc(tenantId, b.contract_id);
+      if (previousContract) await recalc(tenantId, previousContract);
       const result = { success: true, id: insertId || payId };
       // Efectos posteriores a la respuesta: no bloquean ni rompen el registro del pago.
       (async () => {

@@ -58,4 +58,20 @@ describe('payment service', () => {
   it('status inexistente devuelve 404', async () => {
     await expect(createPaymentService(mkRepo(), mkRules()).status('t', 'x')).rejects.toMatchObject({ status: 404 });
   });
+  it('venta con tarjeta: al finalizar liga el cobro existente al contrato nuevo y recalcula el anterior', async () => {
+    const repo = mkRepo({ updateByTransaction: vi.fn(async () => 1), contractIdOfPayment: vi.fn(async () => ({ contract_id: 'OLD' })) });
+    const rules = mkRules();
+    const r = await createPaymentService(repo, rules).create('t', { transaction_id: 'TX-abc', contract_id: 'NEW', status: 'Pending' });
+    expect(r.id).toBe('abc');
+    expect(repo.insert).not.toHaveBeenCalled();
+    expect(rules.recalcPaid).toHaveBeenCalledWith('t', 'NEW');
+    expect(rules.recalcPaid).toHaveBeenCalledWith('t', 'OLD');
+  });
+  it('venta con tarjeta sin contrato previo: solo recalcula el contrato nuevo', async () => {
+    const repo = mkRepo({ updateByTransaction: vi.fn(async () => 1), contractIdOfPayment: vi.fn(async () => ({ contract_id: null })) });
+    const rules = mkRules();
+    await createPaymentService(repo, rules).create('t', { transaction_id: 'TX-abc', contract_id: 'NEW', status: 'Pending' });
+    expect(rules.recalcPaid).toHaveBeenCalledTimes(1);
+    expect(rules.recalcPaid).toHaveBeenCalledWith('t', 'NEW');
+  });
 });
