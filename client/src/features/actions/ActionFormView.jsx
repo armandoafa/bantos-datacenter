@@ -8,6 +8,7 @@ import { compressImageFile } from '../scanner/compressImageFile';
 import { matchesProduct } from '../../shared/catalogHelpers';
 import { t } from '../../shared/t';
 import { api } from '../../api/http.js';
+import { getSession } from '../../api/session.js';
 
 export const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDeleteDraft, deals, products, inventory, clients, onOpenClientModal, onSaveContract, onSavePayment, session, globalSettings }) => {
   const isCompleted = !!prefillData?.contract_id;
@@ -27,6 +28,7 @@ export const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, o
   const [lastName, setLastName] = useState(prefillData?.lastName || prefillData?.clientName?.split(' ').slice(1).join(' ') || '');
   
   const [formData, setFormData] = useState({
+    clientId: prefillData?.clientId || '',
     serialNumber: prefillData?.serialNumber || '',
     birthDate: prefillData?.birthDate || '',
     gender: prefillData?.gender || 'Femenino',
@@ -36,7 +38,7 @@ export const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, o
     referenceName: prefillData?.referenceName || '',
     phoneEmergency: prefillData?.phoneEmergency || '',
     address: prefillData?.address || '',
-    idType: prefillData?.idType || 'INE / IFE',
+    idType: (!prefillData?.idType || prefillData.idType === 'INE / IFE') ? 'INE' : prefillData.idType,
     idNumber: prefillData?.idNumber || '',
     signatureName: prefillData?.signatureName || '',
     idFront: prefillData?.idFront || '',
@@ -69,6 +71,36 @@ export const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, o
   const [scanDeepLink, setScanDeepLink] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
   const [showScanModal, setShowScanModal] = useState(false);
+  const docsRequestRef = useRef(null);
+
+  // Trae INE y selfie guardados del cliente seleccionado para mostrarlos en el paso 4 (Documentos)
+  const loadClientDocuments = async (client) => {
+    const id = client?.id || client?.upya_id;
+    docsRequestRef.current = id || null;
+    if (!id) return;
+    try {
+      const tenantId = client.tenant_id || session?.tenantId || getSession()?.tenantId;
+      const res = await api.get(`/backoffice/clients/${id}/documents`, { params: { tenantId } });
+      if (docsRequestRef.current !== id) return; // el usuario ya eligió otro cliente
+      setFormData(prev => ({
+        ...prev,
+        // Solo rellena lo que esté vacío: no pisa capturas hechas en esta venta
+        idFront: prev.idFront || res.data?.client_id_front || '',
+        selfie: prev.selfie || res.data?.client_selfie || ''
+      }));
+    } catch (err) {
+      console.error('Error cargando documentos del cliente', err);
+    }
+  };
+
+  // Al retomar un borrador con cliente seleccionado y sin capturas propias, se traen las guardadas del cliente
+  const draftDocsLoadedRef = useRef(false);
+  useEffect(() => {
+    if (draftDocsLoadedRef.current || !prefillData?.clientId || prefillData?.idFront || prefillData?.selfie) return;
+    const client = clients?.find(c => c.id == prefillData.clientId || c.upya_id == prefillData.clientId);
+    if (client) { draftDocsLoadedRef.current = true; loadClientDocuments(client); }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefillData?.clientId, clients?.length]);
 
   const handleStartScanSession = async (mode = 'docs') => {
     try {
@@ -397,13 +429,18 @@ export const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, o
                               referenceName: client?.reference_contact || '',
                               phoneEmergency: client?.reference_phone || '',
                               email: client?.email || '',
-                              address: client?.address_one || client?.address || ''
+                              address: client?.address_one || client?.address || '',
+                              // Documentos del cliente anterior no deben quedarse; se recargan abajo
+                              idNumber: client?.external_id || '',
+                              idFront: '',
+                              selfie: ''
                             }));
                             
                             if (client) {
                               setFirstName(client.first_name || client.name?.split(' ')[0] || '');
                               setLastName(client.last_name || client.name?.split(' ').slice(1).join(' ') || '');
                             }
+                            loadClientDocuments(client);
                           }}
                         >
                           <option value="">{t('-- Seleccionar cliente --')}</option>
@@ -462,7 +499,7 @@ export const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, o
                     <div className="col-span-2 md:col-span-1">
                       <label className="block text-sm font-black text-slate-400 uppercase tracking-widest mb-3">{t('Tipo de Identificación')}</label>
                       <select className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 font-bold text-slate-800" value={formData.idType} onChange={e => setFormData({...formData, idType: e.target.value})}>
-                        <option>{t('INE / IFE')}</option><option>{t('Pasaporte')}</option><option>{t('Cédula Profesional')}</option>
+                        <option>{t('INE')}</option><option>{t('Pasaporte')}</option><option>{t('Cédula Profesional')}</option>
                       </select>
                     </div>
                     <div className="col-span-2 md:col-span-1">
