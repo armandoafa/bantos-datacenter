@@ -10,7 +10,7 @@ import { t } from '../../shared/t';
 import { api } from '../../api/http.js';
 import { getSession } from '../../api/session.js';
 
-export const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDeleteDraft, deals, products, inventory, clients, onOpenClientModal, onSaveContract, onSavePayment, session, globalSettings }) => {
+export const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, onDeleteDraft, onSaveSaleRecord, deals, products, inventory, clients, onOpenClientModal, onSaveContract, onSavePayment, session, globalSettings }) => {
   const isCompleted = !!prefillData?.contract_id;
   const [selectedDeal, setSelectedDeal] = useState(prefillData?.dealId || '');
   const [selectedProductId, setSelectedProductId] = useState(() => {
@@ -1021,26 +1021,56 @@ export const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, o
                         // 1. Guardar Contrato (Venta) + datos del cliente en el módulo de Clientes
                         const res = await onSaveContract(buildContractPayload(), 'generate');
                         const newContractId = res?.id || res?.contract?.upya_id || res?.contract?.contract_number;
+                        if (!newContractId) {
+                          alert('No se pudo guardar el contrato de la venta. Revisa los datos e intenta de nuevo.');
+                          return;
+                        }
 
-                        if (newContractId) {
-                          // 2. Guardar Pago
-                          const savedPayment = await onSavePayment({
-                            ...paymentFormData,
-                            contract_id: newContractId,
-                            client_id: res?.client_id || paymentFormData.client_id,
-                            selectedDeal
-                          });
-                          
-                          if (prefillData?.id && onDeleteDraft) {
+                        // 2. Guardar Pago (cualquier método) ligado al contrato
+                        const savedPayment = await onSavePayment({
+                          ...paymentFormData,
+                          contract_id: newContractId,
+                          client_id: res?.client_id || paymentFormData.client_id,
+                          selectedDeal
+                        });
+
+                        // 3. Registrar la venta completada en "Registros de Ventas" (convierte el borrador si existía)
+                        let recordSaved = true;
+                        try {
+                          if (onSaveSaleRecord) {
+                            await onSaveSaleRecord({
+                              ...formData,
+                              id: prefillData?.id || prefillData?.db_id || Date.now().toString(),
+                              firstName,
+                              lastName,
+                              clientName: `${firstName} ${lastName}`.trim(),
+                              clientId: res?.client_id || formData.clientId,
+                              device: selectedProduct?.name || '',
+                              selectedProductId,
+                              dealId: selectedDeal,
+                              date: new Date().toLocaleDateString('es-MX'),
+                              status: 'Completada',
+                              contract_id: newContractId,
+                              payment_id: savedPayment?.id || null,
+                              paymentMethod: paymentFormData.method,
+                              paymentAmount: paymentFormData.amount,
+                            });
+                          } else if (prefillData?.id && onDeleteDraft) {
                             await onDeleteDraft(prefillData.id);
                           }
-                          
-                          alert('¡Venta y Pago registrados con éxito!');
-                          onBack(); // Cierra el asistente
-                        } else {
-                          alert('Contrato guardado con éxito (sin ID explícito).');
-                          onBack(); // Cierra el asistente
+                        } catch (recErr) {
+                          recordSaved = false;
+                          console.error('Error registrando la venta completada:', recErr);
                         }
+
+                        if (!savedPayment) {
+                          alert(`La venta se guardó (contrato ${newContractId}), pero el pago NO se pudo registrar. Regístralo desde el módulo de Pagos.`);
+                        } else if (!recordSaved) {
+                          alert(`Venta y pago guardados (contrato ${newContractId}), pero no se pudo agregar a Registros de Ventas.`);
+                        } else {
+                          alert('¡Venta y Pago registrados con éxito!');
+                        }
+                        onBack(); // Cierra el asistente
                       } catch (e) {
                         alert('Error al guardar la venta y el pago: ' + (e?.response?.data?.error || e?.message || ''));
                       } finally {

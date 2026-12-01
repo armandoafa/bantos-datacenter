@@ -145,6 +145,22 @@ export const ViewRouter = ({ view, summary, session, data, setView, setActionFor
               console.error("Error deleting draft:", e);
             }
           }}
+          // Registra (o convierte el borrador en) la venta completada para que aparezca en "Registros de Ventas".
+          // Lanza error si falla, para que el asistente lo informe.
+          onSaveSaleRecord={async (record) => {
+            await api.post(`/backoffice/drafts`, {
+              id: record.id,
+              tenant_id: session.tenant_id || session.tenantId,
+              created_by_user_id: session.id,
+              org_id: session.org_id || session.orgId || session.store_id || null,
+              store_id: session.store_id || session.storeId || null,
+              client_name: record.clientName,
+              device_name: record.device,
+              status: record.status,
+              payload: JSON.stringify(record)
+            });
+            refreshData();
+          }}
           onBack={() => setActionFormState({ open: false, actionType: null, prefillData: null })} 
         />
       )}
