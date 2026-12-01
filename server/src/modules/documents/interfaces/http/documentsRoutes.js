@@ -11,6 +11,7 @@ import { generateContractHTML, generateVoucherHTML } from '../../../../pdf-templ
 import { paymentNumberLabel } from '../../../../services/paymentNumber.js';
 import { validateContractImei } from '../../../../services/contractImei.js';
 import { applyPlanToContract, refreshContractNextPayment, toDateOnly } from '../../../../services/nextPayment.js';
+import { upsertSaleClient } from '../../../../services/saleClient.js';
 
 const require = createRequire(import.meta.url);
 const PizZip = require('pizzip');
@@ -482,18 +483,14 @@ export const createDocumentsRouter = ({ pool, upload, signedDir }) => {
       const upya_id = contractData.upya_id || `CTR-GEN-${Date.now()}`;
       const userId = req.body.userId || null;
       const orgId = req.body.orgId || null;
-      const clientNumber = contractData.client_number || `C-${Date.now()}`;
-      const clientId = contractData.client_id || `CLI-${Date.now()}`;
 
-      // Upsert Client
-      await pool.query(
-        `INSERT INTO client_history 
-         (upya_id, client_number, tenant_id, name, phone, reference_contact, entity, client_id_front, client_proof_address, client_selfie, external_id, signing_date)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
-         ON DUPLICATE KEY UPDATE 
-         name=VALUES(name), phone=VALUES(phone), reference_contact=VALUES(reference_contact), client_id_front=VALUES(client_id_front), client_proof_address=VALUES(client_proof_address), client_selfie=VALUES(client_selfie), external_id=COALESCE(VALUES(external_id), external_id)`,
-         [clientId, clientNumber, tenantId, contractData.client_name || 'Cliente', contractData.phone || '', contractData.referenceName || '', contractData.idType || '', contractData.idFront || null, contractData.proofAddress || null, contractData.selfie || null, contractData.document_number || null]
-      );
+      // Cliente: se vincula al seleccionado en Ventas (o al del mismo nº de documento) y si no existe se crea.
+      // Conserva datos y fotos existentes; guarda INE, selfie, correo, nombre, apellidos, teléfonos y dirección.
+      const saleClient = await upsertSaleClient(pool, tenantId, contractData, {
+        userId, storeId: req.body.storeId, username: req.body.actorUsername || req.body.username
+      });
+      const clientId = saleClient.upya_id;
+      const clientNumber = saleClient.client_number || contractData.client_number || `C-${Date.now()}`;
 
       await pool.query(
         `INSERT INTO contract_history 

@@ -75,6 +75,7 @@ CREATE TABLE `client_history` (
   `phone` varchar(50) COLLATE utf8mb3_spanish_ci DEFAULT NULL,
   `reference_contact` varchar(150) COLLATE utf8mb3_spanish_ci DEFAULT NULL,
   `reference_phone` varchar(50) COLLATE utf8mb3_spanish_ci DEFAULT NULL,
+  `address` text COLLATE utf8mb3_spanish_ci,
   `entity` varchar(255) COLLATE utf8mb3_spanish_ci DEFAULT NULL,
   `agent` varchar(255) COLLATE utf8mb3_spanish_ci DEFAULT NULL,
   `signing_date` datetime DEFAULT NULL,

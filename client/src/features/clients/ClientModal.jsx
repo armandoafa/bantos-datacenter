@@ -25,6 +25,7 @@ export const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet,
     phone: '',
     reference_contact: '',
     reference_phone: '',
+    address: '',
     client_number: '',
     external_id: '',
     entity: '',
@@ -133,6 +134,7 @@ export const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet,
         phone: client.phone || '',
         reference_contact: client.reference_contact || '',
         reference_phone: client.reference_phone || '',
+        address: client.address || '',
         client_number: client.client_number || client.upya_id || '',
         external_id: client.external_id || '',
         entity: client.entity || '',
@@ -172,6 +174,7 @@ export const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet,
         phone: '',
         reference_contact: '',
         reference_phone: '',
+        address: '',
         client_number: `C${Math.floor(Math.random() * 1000000000).toString().padStart(9, '0')}`,
         external_id: '',
         entity: '',
@@ -311,6 +314,17 @@ export const ClientModal = ({ isOpen, onClose, client, onSave, onGenerateWallet,
                     className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl p-3.5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all text-sm" 
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-black uppercase text-slate-500 tracking-wider mb-2">{t('Dirección de Residencia')}</label>
+                <textarea 
+                  rows={2}
+                  placeholder={t('Calle, Número, Colonia, Ciudad, Estado, C.P.')} 
+                  value={formData.address} 
+                  onChange={(e) => setFormData({ ...formData, address: e.target.value })} 
+                  className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl p-3.5 font-bold text-slate-800 outline-none focus:border-blue-600 transition-all text-sm resize-none" 
+                />
               </div>
 
               {/* Referencia / Aval para crédito */}

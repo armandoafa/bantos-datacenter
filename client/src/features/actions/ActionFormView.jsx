@@ -240,6 +240,44 @@ export const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, o
   };
   
   const selectedProduct = products?.find(p => p.upya_id == selectedProductId);
+
+  // Payload único del contrato de la venta (pago con tarjeta y botón final). Incluye el cliente seleccionado
+  // y todos sus datos para que queden guardados en el módulo de Clientes (sin duplicarlo).
+  const buildContractPayload = () => {
+    const selectedClient = formData.clientDetails
+      || (formData.clientId ? clients?.find(c => c.id == formData.clientId || c.upya_id == formData.clientId) : null);
+    const totalCost = parseFloat(selectedProduct?.base_value) || parseFloat(selectedProduct?.precio) || 0;
+    return {
+      client_id: selectedClient ? (selectedClient.upya_id || String(selectedClient.id)) : undefined,
+      client_number: selectedClient?.client_number || formData.idNumber || Date.now().toString(),
+      client_name: `${firstName} ${lastName}`.trim(),
+      first_name: firstName,
+      last_name: lastName,
+      email: formData.email,
+      phone: formData.phoneMain,
+      phone_2: formData.phoneEmergency,
+      reference_phone: formData.phoneEmergency,
+      referenceName: formData.referenceName,
+      address: formData.address,
+      idType: formData.idType,
+      document_number: formData.idNumber || '',
+      idFront: formData.idFront,
+      selfie: formData.selfie,
+      product_id: selectedProductId,
+      product_name: selectedProduct?.name || '',
+      deal_id: selectedDeal,
+      deal_name: deals?.find(d => String(d.name) === String(selectedDeal))?.name || selectedDeal || '',
+      imei: formData.serialNumber || selectedProduct?.imei || '',
+      serial_number: formData.serialNumber || selectedProduct?.imei || '',
+      total_value: totalCost,
+      paid_value: paymentFormData.amount || 0,
+      date_created: new Date().toISOString(),
+      signatureData: formData.signature,
+      signatureName: formData.signatureName,
+      gender: formData.gender,
+      birthDate: formData.birthDate,
+    };
+  };
   
   const steps = actionType === 'Detalles del plan' 
     ? ['Selección de Plan', 'Resumen Financiero'] 
@@ -772,38 +810,10 @@ export const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, o
                       isWizardMode={true} wizardFormData={{...formData, firstName, lastName}}
                       tenantId={session?.tenantId}
                       onBeforeTransaction={async () => {
-                        const totalCost = parseFloat(selectedProduct?.base_value) || parseFloat(selectedProduct?.precio) || 0;
-                        const contractPayload = {
-                          idFront: formData.idFront,
-                          proofAddress: formData.proofAddress,
-                          selfie: formData.selfie,
-                          client_name: `${firstName} ${lastName}`.trim(),
-                          email: '', 
-                          client_number: formData.idNumber || Date.now().toString(),
-                          document_number: formData.idNumber || '',
-                          phone: formData.phoneMain,
-                          phone_2: formData.phoneEmergency,
-                          product_id: selectedProductId,
-                          product_name: selectedProduct?.name || '',
-                          deal_id: selectedDeal,
-                          deal_name: deals?.find(d => String(d.name) === String(selectedDeal))?.name || selectedDeal || '',
-                          imei: formData.serialNumber || selectedProduct?.imei || '',
-                          serial_number: formData.serialNumber || selectedProduct?.imei || '',
-                          total_value: totalCost,
-                          paid_value: paymentFormData.amount || 0,
-                          date_created: new Date().toISOString(),
-                          address: formData.address,
-                          signatureData: formData.signature,
-                          signatureName: formData.signatureName,
-                          gender: formData.gender,
-                          birthDate: formData.birthDate,
-                          referenceName: formData.referenceName,
-                          idType: formData.idType,
-                        };
-                        const res = await onSaveContract(contractPayload, 'generate');
+                        const res = await onSaveContract(buildContractPayload(), 'generate');
                         const newContractId = res?.id || res?.contract?.upya_id || res?.contract?.contract_number;
                         if (newContractId) {
-                          setPaymentFormData(prev => ({...prev, contract_id: newContractId}));
+                          setPaymentFormData(prev => ({...prev, contract_id: newContractId, client_id: res?.client_id || prev.client_id}));
                           return newContractId;
                         }
                         return null;
@@ -1015,38 +1025,8 @@ export const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, o
                     onClick={async () => {
                       setIsSubmitting(true);
                       try {
-                        // 1. Guardar Contrato (Venta)
-                        const totalCost = parseFloat(selectedProduct?.base_value) || parseFloat(selectedProduct?.precio) || 0;
-                        
-                        const contractPayload = {
-                          idFront: formData.idFront,
-                          proofAddress: formData.proofAddress,
-                          selfie: formData.selfie,
-                          client_name: `${firstName} ${lastName}`.trim(),
-                          email: '', 
-                          imei: formData.serialNumber || selectedProduct?.imei || '',
-                          serial_number: formData.serialNumber || selectedProduct?.imei || '',
-                          client_number: formData.idNumber || Date.now().toString(),
-                          document_number: formData.idNumber || '',
-                          phone: formData.phoneMain,
-                          phone_2: formData.phoneEmergency,
-                          product_id: selectedProductId,
-                          product_name: selectedProduct?.name || '',
-                          deal_id: selectedDeal,
-                          deal_name: deals?.find(d => String(d.name) === String(selectedDeal))?.name || selectedDeal || '',
-                          total_value: totalCost,
-                          paid_value: paymentFormData.amount || 0,
-                          date_created: new Date().toISOString(),
-                          address: formData.address,
-                          signatureData: formData.signature,
-                          signatureName: formData.signatureName,
-                          gender: formData.gender,
-                          birthDate: formData.birthDate,
-                          referenceName: formData.referenceName,
-                          idType: formData.idType,
-                        };
-
-                        const res = await onSaveContract(contractPayload, 'generate');
+                        // 1. Guardar Contrato (Venta) + datos del cliente en el módulo de Clientes
+                        const res = await onSaveContract(buildContractPayload(), 'generate');
                         const newContractId = res?.id || res?.contract?.upya_id || res?.contract?.contract_number;
 
                         if (newContractId) {
