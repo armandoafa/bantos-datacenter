@@ -347,7 +347,7 @@ export const ActionFormView = ({ actionType, prefillData, onBack, onSaveDraft, o
                     {selectedProduct && (
                       <div className="col-span-2 bg-emerald-50 p-6 rounded-2xl border border-emerald-100 flex items-center justify-between">
                         <div>
-                          <p className="text-[12px] font-black text-emerald-500 uppercase tracking-widest mb-1">{t('Costo Total del Dispositivo')}</p>
+                          <p className="text-[12px] font-black text-emerald-500 uppercase tracking-widest mb-1">{t('Precio del Dispositivo')}</p>
                           <p className="text-3xl font-black text-emerald-900">${parseFloat(selectedProduct.base_value || 0).toFixed(2)}</p>
                         </div>
                         <Tag size={40} className="text-emerald-200" />
