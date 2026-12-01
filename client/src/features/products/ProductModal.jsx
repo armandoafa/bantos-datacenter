@@ -8,6 +8,7 @@ import { ProductInput } from '../../shared/ui/ProductInput';
 import { SelectableOrCustomInput } from '../../shared/ui/SelectableOrCustomInput';
 import { Table } from '../../shared/ui/Table';
 import { api } from '../../api/http.js';
+import { normalizeProductImage } from './normalizeProductImage';
 
 // --- MODAL DE PRODUCTO ---
 export const ProductModal = ({ isOpen, onClose, product, onSave, session, inventory = [], products = [], users = [], structure = [], onAddInventory, onEditInventory, refreshData, activeScope, trustonicDevices = [] }) => {
@@ -174,8 +175,11 @@ export const ProductModal = ({ isOpen, onClose, product, onSave, session, invent
   };
 
   const handleImageUpload = async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
+    const original = e.target.files[0];
+    e.target.value = ''; // permite volver a elegir el mismo archivo
+    if (!original) return;
+    // Recorta el fondo sobrante y deja la foto en 800×800 WebP para que el dispositivo se vea grande y nítido
+    const file = await normalizeProductImage(original);
     const form = new FormData();
     form.append('file', file);
     try {
@@ -261,10 +265,8 @@ export const ProductModal = ({ isOpen, onClose, product, onSave, session, invent
                     </div>
                   </div>
                   {formData.picture_url && (
-                    <div className="mt-4 flex justify-center">
-                      <div className="bg-white p-3 rounded-2xl shadow-sm border border-slate-200 inline-block">
-                        <img src={formData.picture_url} alt={t('Vista previa')} className="max-h-48 rounded-xl object-contain" />
-                      </div>
+                    <div className="mt-4 h-56 w-full bg-white p-3 rounded-2xl shadow-sm border border-slate-200 flex items-center justify-center overflow-hidden">
+                      <img src={formData.picture_url} alt={t('Vista previa')} className="max-h-full max-w-full object-contain rounded-xl" />
                     </div>
                   )}
                 </div>
