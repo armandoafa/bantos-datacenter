@@ -381,7 +381,7 @@ export const ProductModal = ({ isOpen, onClose, product, onSave, session, invent
                   <AnimatePresence>
                     {isAddImeiOpen && (
                       <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[60] flex items-center justify-center p-4">
-                        <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }} className="bg-white w-full max-w-md rounded-3xl shadow-2xl p-6 space-y-5 border border-slate-100">
+                        <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }} className="bg-white w-full max-w-md rounded-3xl shadow-2xl p-6 space-y-5 border border-slate-100 max-h-[calc(100dvh-2rem)] overflow-y-auto">
                           <div className="flex justify-between items-center pb-2 border-b border-slate-100">
                             <div className="flex items-center gap-3">
                               <div className="w-10 h-10 bg-blue-50 text-blue-600 rounded-xl flex items-center justify-center">
@@ -471,7 +471,8 @@ export const ProductModal = ({ isOpen, onClose, product, onSave, session, invent
                             </div>
                           )}
 
-                          <div className="pt-2 flex justify-end gap-3">
+                          {/* Botones fijos al fondo para que siempre sean visibles en pantallas bajas */}
+                          <div className="sticky -bottom-6 -mx-6 -mb-6 px-6 pb-6 pt-3 bg-white border-t border-slate-100 flex justify-end gap-3">
                             <button 
                               onClick={() => { setIsAddImeiOpen(false); setEditingInventoryItem(null); setNewImei(''); setNewVariant(''); setImeiError(''); }} 
                               className="px-5 py-3 rounded-xl font-black uppercase tracking-widest text-[11px] text-slate-400 hover:text-slate-600 transition-all"
