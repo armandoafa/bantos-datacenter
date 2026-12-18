@@ -56,6 +56,10 @@ export async function saveTenantTrustonicKey(pool, tenantId, apiKey, actor) {
     );
   }
   clearTrustonicClientCache(tenantId);
+  // Suscribe el webhook con la key del tenant (import dinámico para evitar dependencia circular)
+  import('./trustonicApi.js')
+    .then(m => m.registerTenantTrustonicWebhooks(pool, tenantId))
+    .catch(e => console.error(`[Trustonic] No se pudo suscribir webhook de ${tenantId}:`, e.message));
 }
 
 export async function deleteTenantTrustonicKey(pool, tenantId) {

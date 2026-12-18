@@ -273,66 +273,117 @@ export const listTrustonicWebhooks = async () => {
 };
 
 
-export const processTrustonicWebhook = async (payload) => {
-    const { deviceUid, eventType, actionName, status, serviceType, updatedAt } = payload;
-    
-    if (status !== 'actionCompleted') {
-        console.log(`[Trustonic API] Ignorando evento ${eventType} para ${deviceUid} con status ${status}`);
-        return;
-    }
-    
-    console.log(`[Trustonic API] Procesando webhook: ${actionName} -> ${eventType} para IMEI: ${deviceUid}`);
-    
-    const infoRes = await validateDevice(deviceUid);
-    if (!infoRes.success) return;
-    
-    const info = infoRes.device;
-    const tenant = info.tenantName || 'Unknown';
-    let service = serviceType || 'Unknown';
-    if (info.serviceDetails && info.serviceDetails.length > 0) {
-        service = info.serviceDetails.map(s => s.serviceName || s).join(', ');
-    }
-    const tac = info.tac?.tacId || info.tac || null;
-    const brand = info.deviceManufacturer || null;
-    const model = info.deviceModel || null;
-    const state = info.stateInfo || eventType;
-    
-    let expiration = null; // expirationTime = UNIX en segundos (PDF 5.4)
-    let expirationFull = null;
-    if (info.expirationTime) {
-        const d = new Date(parseInt(info.expirationTime) * 1000);
-        expiration = d.toISOString().split('T')[0];
-        expirationFull = d.toISOString().slice(0, 19).replace('T', ' ');
-    }
-
-    await poolDb.query(
-        `INSERT INTO trustonic_inventory (imei, tenant, service, tac, brand, model, status, expiration_date, last_sync) 
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW()) 
-         ON DUPLICATE KEY UPDATE 
-         tenant=VALUES(tenant), service=VALUES(service), tac=VALUES(tac), brand=VALUES(brand), model=VALUES(model), status=VALUES(status), expiration_date=VALUES(expiration_date), last_sync=NOW()`,
-        [deviceUid, tenant, service, tac, brand, model, state, expiration]
-    );
-
-    // Update tenant-specific trustonic_devices table
-    let deviceTenant = tenant !== 'Unknown' ? tenant : null;
-    if (!deviceTenant || deviceTenant === 'Unknown') {
-        const [invRows] = await poolDb.query('SELECT tenant_id FROM inventory WHERE serial_number = ? LIMIT 1', [deviceUid]);
-        if (invRows.length > 0) {
-            deviceTenant = invRows[0].tenant_id;
-        } else {
-            deviceTenant = 'c-romel'; // Fallback
+// Registra las suscripciones del webhook con la API key propia de un tenant (los eventos de tenants fuera de bantos-msp
+// solo llegan si se suscriben con su key). Duplicados se consideran OK.
+export const registerTenantTrustonicWebhooks = async (pool, tenantId) => {
+    const tc = await getTenantTrustonicClient(pool, tenantId);
+    if (!tc) return [{ tenantId, ok: false, error: 'Sin API key' }];
+    const events = ['idle', 'readyForUse', 'enrolled', 'active', 'locked', 'released'];
+    const results = [];
+    for (const event of events) {
+        try {
+            await tc.request({ method: 'POST', url: `${TRUSTONIC_V2_BASE}/webhook/subscription`, data: { eventType: event, url: getTrustonicWebhookUrl() } });
+            results.push({ tenantId, event, ok: true });
+        } catch (error) {
+            const duplicate = /WEBHOOK_DUPLICATE_SUBS/i.test(error.message);
+            results.push({ tenantId, event, ok: duplicate, alreadyExisted: duplicate, error: duplicate ? undefined : error.message });
         }
     }
+    return results;
+};
 
-    await poolDb.query(
-        `INSERT INTO trustonic_devices (imei1, tenant_id, service, status, brand, model, last_change, expiration_date) 
-         VALUES (?, ?, ?, ?, ?, ?, NOW(), ?) 
-         ON DUPLICATE KEY UPDATE 
-         status=VALUES(status), last_change=VALUES(last_change), expiration_date=COALESCE(VALUES(expiration_date), expiration_date)`,
-        [deviceUid, deviceTenant, service, state, brand, model, expirationFull]
-    );
-    
-    console.log(`[Trustonic API] Dispositivo ${deviceUid} actualizado correctamente vía Webhook en inventario general y de tenant.`);
+// Estado de Trustonic (stateInfo / eventType) -> estado usado en la UI de Bantos
+export const normalizeTrustonicState = (raw) => {
+    const s = String(raw || '').toLowerCase().replace(/[\s_-]/g, '');
+    if (!s) return null;
+    if (s.includes('unlock')) return 'Activo';
+    if (s.includes('lock')) return 'Bloqueado';
+    if (s.includes('release')) return 'Liberado';
+    if (s.includes('readyforuse') || s.includes('enrolled')) return 'Listo para su uso';
+    if (s.includes('active')) return 'Activo';
+    if (s.includes('idle') || s.includes('archiv') || s.includes('inactive')) return 'Inactivo';
+    return raw;
+};
+
+// Nombre de tenant en Trustonic ("cromel", "bantosprod") -> tenant_id de Bantos ("c-romel", "bantos-prod")
+async function resolveBantosTenant(trustonicName) {
+    if (!trustonicName) return null;
+    const norm = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const target = norm(trustonicName);
+    const [rows] = await poolDb.query('SELECT tenant_id FROM tenant_settings UNION SELECT DISTINCT tenant_id FROM trustonic_devices');
+    const hit = rows.find(r => norm(r.tenant_id) === target);
+    return hit ? hit.tenant_id : trustonicName;
+}
+
+// Consulta el dispositivo con la key del tenant dueño (si se conoce) y, si no, con la key MSP.
+async function fetchDeviceInfo(imei, tenantId) {
+    const ok = (r) => r?.deviceResponseList?.[0] && (!r.deviceResponseList[0].resultCode || r.deviceResponseList[0].resultCode === 'REQUEST_SUCCESS') ? r.deviceResponseList[0] : null;
+    if (tenantId) {
+        try { const tc = await getTenantTrustonicClient(poolDb, tenantId); if (tc) { const d = ok(await tc.query.getDeviceInfo([imei])); if (d) return d; } } catch { /* se intenta con MSP */ }
+    }
+    try { return ok(await client.query.getDeviceInfo([imei])); } catch { return null; }
+}
+
+export const processTrustonicWebhook = async (payload) => {
+    // Bitácora cruda de cada evento recibido (para diagnóstico del formato real que envía Trustonic)
+    try {
+        await poolDb.query(`CREATE TABLE IF NOT EXISTS trustonic_webhook_events (
+            id INT AUTO_INCREMENT PRIMARY KEY, received_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            device_uid VARCHAR(40) NULL, event_type VARCHAR(60) NULL, status VARCHAR(60) NULL,
+            result VARCHAR(255) NULL, payload JSON NULL, INDEX (device_uid), INDEX (received_at))`);
+    } catch (e) { console.error('[Trustonic API] No se pudo crear trustonic_webhook_events:', e.message); }
+
+    const events = Array.isArray(payload) ? payload : (Array.isArray(payload?.data) ? payload.data : (Array.isArray(payload?.events) ? payload.events : [payload?.data && typeof payload.data === 'object' ? payload.data : payload]));
+    for (const ev of events) {
+        const deviceUid = ev?.deviceUid || ev?.imei || ev?.deviceId || null;
+        const eventType = ev?.eventType || ev?.event || null;
+        const status = ev?.status || null;
+        let result = 'ok';
+        try {
+            if (!deviceUid) { result = 'ignorado: sin deviceUid'; continue; }
+            if (status && !/actioncompleted|completed|success/i.test(status)) { result = `ignorado: status ${status}`; continue; }
+
+            const [ex] = await poolDb.query('SELECT tenant_id FROM trustonic_devices WHERE imei1 = ? OR imei2 = ? LIMIT 1', [deviceUid, deviceUid]);
+            const knownTenant = ex[0]?.tenant_id || null;
+            const info = await fetchDeviceInfo(deviceUid, knownTenant);
+
+            const state = normalizeTrustonicState(info?.transitionState || info?.stateInfo || eventType);
+            if (!state) { result = 'ignorado: sin estado'; continue; }
+            const tenantId = knownTenant || await resolveBantosTenant(info?.tenantName) || (await poolDb.query('SELECT tenant_id FROM inventory WHERE serial_number = ? LIMIT 1', [deviceUid]))[0][0]?.tenant_id || null;
+            let service = ev?.serviceType || null;
+            if (info?.serviceDetails) service = Array.isArray(info.serviceDetails) ? info.serviceDetails.map(s => s.serviceName || s).join(', ') : String(info.serviceDetails);
+            const expirationFull = info?.expirationTime ? new Date(parseInt(info.expirationTime, 10) * 1000).toISOString().slice(0, 19).replace('T', ' ') : null;
+
+            if (info) {
+                await poolDb.query(
+                    `INSERT INTO trustonic_inventory (imei, tenant, service, tac, brand, model, status, expiration_date, last_sync)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())
+                     ON DUPLICATE KEY UPDATE tenant=VALUES(tenant), service=VALUES(service), tac=VALUES(tac), brand=VALUES(brand), model=VALUES(model), status=VALUES(status), expiration_date=VALUES(expiration_date), last_sync=NOW()`,
+                    [deviceUid, info.tenantName || tenantId, service, info.tac?.tacId || info.tac || null, info.deviceManufacturer || null, info.deviceModel || null, state, expirationFull ? expirationFull.slice(0, 10) : null]
+                ).catch(e => console.error('[Trustonic API] trustonic_inventory:', e.message));
+            }
+            if (!tenantId) { result = 'ignorado: tenant desconocido'; continue; }
+
+            await poolDb.query(
+                `INSERT INTO trustonic_devices (imei1, tenant_id, service, status, brand, model, last_change, expiration_date)
+                 VALUES (?, ?, ?, ?, ?, ?, NOW(), ?)
+                 ON DUPLICATE KEY UPDATE status=VALUES(status), service=COALESCE(VALUES(service), service), last_change=NOW(), expiration_date=COALESCE(VALUES(expiration_date), expiration_date)`,
+                [deviceUid, tenantId, service, state, info?.deviceManufacturer || null, info?.deviceModel || null, expirationFull]
+            );
+            await poolDb.query(
+                `INSERT INTO trustonic_logs (imei1, tenant_id, operation_date, operation_type, status, comment) VALUES (?, ?, NOW(), 'Webhook Trustonic', ?, ?)`,
+                [deviceUid, tenantId, state, `Evento ${eventType || '-'}${ev?.actionName ? ` (${ev.actionName})` : ''}`]
+            );
+            result = `actualizado: ${state} (${tenantId})`;
+            console.log(`[Trustonic API] Webhook ${eventType} -> ${deviceUid}: ${state} (${tenantId})`);
+        } catch (e) {
+            result = `error: ${e.message}`.slice(0, 250);
+            console.error('[Trustonic API] Error procesando evento webhook:', e.message);
+        } finally {
+            await poolDb.query('INSERT INTO trustonic_webhook_events (device_uid, event_type, status, result, payload) VALUES (?, ?, ?, ?, ?)',
+                [deviceUid, eventType, status, result, JSON.stringify(ev ?? null)]).catch(() => {});
+        }
+    }
 };
 
 // --- DEVICE ACTION FUNCTIONS ---

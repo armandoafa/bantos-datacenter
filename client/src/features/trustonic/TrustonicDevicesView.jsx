@@ -37,6 +37,16 @@ export const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit,
     return () => window.removeEventListener('click', handleClickOutside);
   }, []);
 
+  // Auto-refresco: refleja cambios llegados por webhook/sincronización sin recargar la página
+  useEffect(() => {
+    if (!onRefresh) return;
+    const busy = actionModalState.open || executingAction || !!selectedDevice || syncing;
+    const id = setInterval(() => {
+      if (document.visibilityState === 'visible' && !busy) onRefresh();
+    }, 60000);
+    return () => clearInterval(id);
+  }, [onRefresh, actionModalState.open, executingAction, selectedDevice, syncing]);
+
   const handleOpenActionModal = (actionType, device) => {
     setOpenMenuImei(null);
     setActionModalState({ open: true, device, actionType });
