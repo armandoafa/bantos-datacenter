@@ -592,6 +592,23 @@ export async function lockDevice(pool, tenantId, imei, message = 'Dispositivo bl
     return { success: true, imei, status: 'Bloqueado' };
 }
 
+// Lock Message: solo actualiza el mensaje de un equipo YA bloqueado (re-envía /device/lock con el nuevo texto).
+// Si el equipo está activo se rechaza para no bloquearlo por accidente.
+export async function lockMessageDevice(pool, tenantId, imei, message) {
+    const remote = await getRemoteInfo(imei);
+    const local = await getDeviceServiceType(pool, tenantId, imei);
+    const state = String(remote?.transitionState || remote?.stateInfo || local?.status || '');
+    if (!/lock|bloq/i.test(state) || /unlock|desbloq/i.test(state)) {
+        throw new Error(`El equipo no está bloqueado (estado: ${state || 'desconocido'}). Usa "Lock (Bloquear)" si deseas bloquearlo.`);
+    }
+    assertApiOk(await (await clientForTenant(pool, tenantId)).device.lock([imei], message, 'Pago pendiente'), imei);
+    await pool.query(
+        `INSERT INTO trustonic_logs (imei1, tenant_id, operation_date, operation_type, status, comment) VALUES (?, ?, NOW(), 'Mensaje de bloqueo', 'Bloqueado', ?)`,
+        [imei, tenantId || 'c-romel', message]
+    );
+    return { success: true, imei, status: 'Bloqueado' };
+}
+
 export async function unlockDevice(pool, tenantId, imei) {
     console.log(`[Trustonic API] Desbloqueo IMEI: ${imei}`);
     const local = await getDeviceServiceType(pool, tenantId, imei);

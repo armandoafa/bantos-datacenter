@@ -43,12 +43,27 @@ export const TrustonicDevicesView = ({ data, logs = [], onSync, syncing, onEdit,
   };
 
   const handleConfirmActionModal = async (actionData) => {
+    // Liberar es irreversible: confirmación extra escribiendo el IMEI
+    if (actionData.action === 'liberar') {
+      const typed = window.prompt(`⚠️ LIBERAR es IRREVERSIBLE: el equipo dejará de estar gestionado y no podrá volver a enrolarse.\n\nEscribe el IMEI ${actionData.imei} para confirmar:`);
+      if ((typed || '').trim() !== String(actionData.imei)) {
+        if (typed !== null) alert('El IMEI no coincide. No se liberó el equipo.');
+        return;
+      }
+    }
     setExecutingAction(true);
     try {
       const payload = { ...actionData, tenantId: session?.tenantId };
       const res = await api.post(`/backoffice/trustonic-actions`, payload);
       if (res.data.success) {
-        alert(`✅ Acción "${actionData.action.toUpperCase()}" ejecutada exitosamente para IMEI ${actionData.imei}`);
+        const pin = res.data.result?.pin;
+        if (actionData.action === 'pin_unlock') {
+          alert(pin
+            ? `🔑 PIN de desbloqueo para IMEI ${actionData.imei}:\n\n${pin}\n\nDíctaselo al cliente para que lo ingrese en el equipo.`
+            : `✅ PIN Unlock solicitado para IMEI ${actionData.imei}, pero Trustonic no devolvió un PIN.`);
+        } else {
+          alert(`✅ Acción "${actionData.action.toUpperCase()}" ejecutada exitosamente para IMEI ${actionData.imei}`);
+        }
         setActionModalState({ open: false, device: null, actionType: null });
         if (onRefresh) await onRefresh();
       } else {

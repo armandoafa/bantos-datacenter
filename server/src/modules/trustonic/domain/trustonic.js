@@ -3,7 +3,7 @@
 // Acciones soportadas sobre un dispositivo: método del puerto y estado local resultante (null = no cambia).
 export const ACTIONS = {
   lock: { status: 'Bloqueado', call: (g, t, i, c) => g.lock(t, i, c.lockMessage || 'Dispositivo bloqueado por falta de pago') },
-  lock_message: { status: 'Bloqueado', call: (g, t, i, c) => g.lock(t, i, c.lockMessage || 'Dispositivo bloqueado por falta de pago') },
+  lock_message: { status: 'Bloqueado', call: (g, t, i, c) => g.lockMessage(t, i, c.lockMessage || 'Dispositivo bloqueado por falta de pago') },
   unlock: { status: 'Activo', call: (g, t, i) => g.unlock(t, i) },
   inhabilitar: { status: 'Inactivo', call: (g, t, i) => g.archive(t, i) },
   liberar: { status: 'Liberado', call: (g, t, i, c) => g.release(t, i, c.reason || 'Liberación por fin de contrato') },
