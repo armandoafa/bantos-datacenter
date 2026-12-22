@@ -29,6 +29,7 @@ import { buildDataCollectionsModule } from './modules/dataCollections/index.js';
 import { buildTenantSettingsModule } from './modules/tenantSettings/index.js';
 import { buildMessageTemplatesModule } from './modules/messageTemplates/index.js';
 import * as trustonicApi from './services/trustonicApi.js';
+import { runAutoLock, scheduleAutoLock } from './services/autoLock.js';
 import { getTenantTrustonicKey, verifyTrustonicKey, saveTenantTrustonicKey, deleteTenantTrustonicKey } from './services/trustonicKeys.js';
 import { validateContractImei } from './services/contractImei.js';
 import { PAID_STATUS_SQL, PAID_STATUSES, recalcContractPaidValue } from './services/paymentStatus.js';
@@ -138,6 +139,18 @@ app.use('/api/backoffice/clients', buildClientsModule({ pool, wallet: { ensure: 
 // Dispositivos y acciones Trustonic (el proveedor entra por el puerto `gateway`).
 app.use('/api/backoffice/trustonic-devices', trustonicModule.devices);
 app.use('/api/backoffice/trustonic-actions', trustonicModule.actions);
+
+// Bloqueo automático por mora (Lock en Trustonic si no se registró el pago de la cuota vigente + días de gracia).
+// POST /api/backoffice/auto-lock/run?dryRun=1 previsualiza; el job diario (09:00 MX) bloquea de verdad solo si AUTO_LOCK_ACTIVE=1.
+const runAutoLockNow = (opts) => runAutoLock(pool, { lockFn: (t, imei, msg) => trustonicApi.lockDevice(pool, t, imei, msg), ...opts });
+app.post('/api/backoffice/auto-lock/run', async (req, res) => {
+  try {
+    const scoped = req.auth && String(req.auth.role).toLowerCase() !== 'superadmin' ? req.auth.tenantId : null;
+    const dryRun = String(req.query.dryRun ?? req.body?.dryRun ?? '1') !== '0';
+    res.json(await runAutoLockNow({ dryRun, tenantId: scoped || req.query.tenantId || req.body?.tenantId || null }));
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+if (process.env.NODE_ENV !== 'test') scheduleAutoLock(() => runAutoLockNow({ dryRun: process.env.AUTO_LOCK_ACTIVE !== '1' }));
 
 
 app.use('/api/backoffice/contracts', buildContractsModule({ pool, rules: {

@@ -17,6 +17,7 @@ const POLICY = [
   { re: /^\/superadmin\//, test: SUPER, msg: 'Solo SuperAdmin' },
   { re: /^\/backoffice\/users/, methods: ['POST', 'PUT', 'DELETE'], test: ADMIN, msg: 'Solo administradores' },
   { re: /^\/backoffice\/trustonic-actions/, methods: ['POST'], test: ADMIN, msg: 'Solo administradores' },
+  { re: /^\/backoffice\/auto-lock/, test: ADMIN, msg: 'Solo administradores' },
   { re: /^\/backoffice\/trustonic\/enroll/, test: ADMIN, msg: 'Solo administradores' },
   { re: /^\/backoffice\/settings/, methods: ['POST', 'PUT', 'DELETE'], test: ADMIN, msg: 'Solo administradores' },
   { re: /^\/backoffice\/org-structure/, methods: ['POST', 'PUT', 'DELETE'], test: ADMIN, msg: 'Solo administradores' }

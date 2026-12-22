@@ -8,6 +8,13 @@ export const PaymentFormContent = ({
   iframeLoading, setIframeLoading, showSchedule, setShowSchedule, iframeId = 'dynamicore-iframe',
   isWizardMode = false, wizardFormData = null, onBeforeTransaction, tenantId = 'c-romel'
 }) => {
+  // Crédito: el pago recurrente también aplica a Efectivo/Transferencia (pagos manuales en cada fecha del cronograma)
+  const isCardMethod = (m) => m === 'Tarjeta Crédito' || m === 'Tarjeta Débito';
+  const isManualMethod = (m) => m === 'Efectivo' || m === 'Transferencia';
+  const currentDeal = deals?.find(d => String(d.name) === String(selectedDeal));
+  const isCreditPlan = ['INSTALMENTS', 'ABONO', 'CRÉDITO', 'CREDITO'].includes(String(currentDeal?.type || '').trim().toUpperCase());
+  const canRecur = (m) => isCardMethod(m) || (isCreditPlan && isManualMethod(m));
+  const manualRecurring = !!formData.is_recurring && isManualMethod(formData.method);
   return (
     <>
     <div className="space-y-6 md:col-span-5">
@@ -75,8 +82,14 @@ export const PaymentFormContent = ({
                 <label className="text-[11px] font-black uppercase tracking-widest text-slate-400 ml-1">{t('Método')}</label>
                 <select disabled={isReadOnly} className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl py-3.5 px-5 font-bold text-slate-800 focus:border-blue-600 outline-none transition-all text-base appearance-none" value={formData.method} onChange={e => {
                   const newMethod = e.target.value;
-                  const isCard = newMethod === 'Tarjeta Crédito' || newMethod === 'Tarjeta Débito';
-                  setFormData({...formData, method: newMethod, is_recurring: isCard ? formData.is_recurring : false});
+                  const keep = canRecur(newMethod);
+                  setFormData({
+                    ...formData,
+                    method: newMethod,
+                    // En crédito con efectivo/transferencia se habilita por defecto el cronograma de pagos
+                    is_recurring: keep ? (isCreditPlan && isManualMethod(newMethod) ? true : formData.is_recurring) : false,
+                    repayment_frequency: formData.repayment_frequency || (currentDeal?.frequency_days ? parseInt(currentDeal.frequency_days) : null)
+                  });
                 }}>
                   {['Transferencia', 'Tarjeta Crédito', 'Tarjeta Débito', 'Efectivo', 'Cheque', 'CLABE'].map(m => <option key={m} value={m}>{m}</option>)}
                 </select>
@@ -96,13 +109,18 @@ export const PaymentFormContent = ({
             </div>
  
             <div className="bg-blue-50/50 p-6 rounded-[32px] border border-blue-100 space-y-4">
-              <label className={`flex items-center gap-3 group ${(formData.method !== 'Tarjeta Crédito' && formData.method !== 'Tarjeta Débito') || isReadOnly ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}>
+              <label className={`flex items-center gap-3 group ${!canRecur(formData.method) || isReadOnly ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}>
                 <div onClick={() => {
-                  if (isReadOnly || (formData.method !== 'Tarjeta Crédito' && formData.method !== 'Tarjeta Débito')) return;
+                  if (isReadOnly || !canRecur(formData.method)) return;
                   setFormData({...formData, is_recurring: !formData.is_recurring});
                 }} className={`w-6 h-6 rounded-lg border-2 flex items-center justify-center transition-all ${formData.is_recurring ? 'bg-blue-600 border-blue-600 text-white' : 'border-slate-200 bg-white'}`}>{!!formData.is_recurring && <CheckSquare size={14} />}</div>
                 <span className="text-sm font-black text-slate-600 uppercase tracking-wider">{t('Habilitar Pago Recurrente')}</span>
               </label>
+              {manualRecurring && (
+                <p className="text-xs font-bold text-blue-700 bg-blue-100/60 rounded-xl px-4 py-2">
+                  {t('Pagos manuales:')} {t('el cliente paga en')} {formData.method === 'Efectivo' ? t('efectivo') : t('transferencia')} {t('en cada fecha del cronograma. Si no se registra el pago, el equipo se bloqueará automáticamente.')}
+                </p>
+              )}
  
               {!!formData.is_recurring && (
                 <div className="space-y-3 pt-2 animate-in fade-in slide-in-from-top-2">
@@ -162,6 +180,8 @@ export const PaymentFormContent = ({
 
                               if (formData.repayment_frequency) {
                                 let nextDate = new Date(now.getTime());
+                                // Crédito: el pago de hoy es el enganche; la cuota #1 vence una frecuencia después
+                                if (isCreditPlan) nextDate.setDate(nextDate.getDate() + formData.repayment_frequency);
                                 for (let i = 0; i < totalPayments; i++) {
                                   dates.push(new Date(nextDate.getTime()));
                                   nextDate.setDate(nextDate.getDate() + formData.repayment_frequency);

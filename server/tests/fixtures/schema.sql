@@ -766,6 +766,8 @@ CREATE TABLE `tenant_settings` (
   `trustonic_key_last4` varchar(8) DEFAULT NULL,
   `trustonic_key_updated_at` datetime DEFAULT NULL,
   `trustonic_key_updated_by` varchar(100) DEFAULT NULL,
+  `auto_lock_enabled` tinyint(1) NOT NULL DEFAULT 1,
+  `auto_lock_grace_days` int NOT NULL DEFAULT 1,
   PRIMARY KEY (`tenant_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
